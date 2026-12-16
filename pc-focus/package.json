@@ -1,0 +1,6 @@
+{
+	"name": "focus-desktop",
+	"version": "0.1.0",
+	"type": "module",
+	"description": "Focus timer desktop app built with Electrobun"
+}

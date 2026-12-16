@@ -1,0 +1,746 @@
+---
+title: "Mobile (Android)"
+description: "Build Android APKs from an existing Electrobun project."
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+Electrobun can package an existing project for Android. Mobile builds reuse the
+same `electrobun.config.ts`, the same `build.views` entries and the same
+`build.copy` rules as the desktop build. There is no second frontend pipeline:
+each Android build gets a generated Kotlin host that loads the bundled frontend
+in the system WebView and exposes a JavaScript bridge.
+
+Desktop builds are unaffected. A project without `build.android` continues to
+build exactly as before.
+
+<Aside type="caution" title="What has been verified">
+- **Android** was built end to end with the bundled toolchain on Windows and
+  installed on a physical Realme RMX3472 (Android 16, arm64). The APK starts the
+  app's main process on Bun v1.4.5 (`bun-linux-aarch64-android`), loads the
+  bundled view in the system WebView, and answers `demo.runtime` through
+  WebView → Kotlin host → Bun → WebView. See [Android runtime](#android-runtime-bun-main-process).
+- `android dev` was exercised on that device: the loopback server and `adb
+  reverse` tunnel, CSS hot-swap, renderer reload, Bun hot restart with the
+  Activity preserved, an APK rebuild after a config edit, the error overlay for a
+  broken bundle, and Ctrl+C cleanup (tunnel removed, server closed).
+- The **Gradle** backend produced a release AAB locally, unsigned and signed with
+  a test keystore, and a release APK signed through `ELECTROBUN_ANDROID_*`
+  environment variables. All artifacts passed the structural validation.
+- `.github/workflows/android.yml` mirrors those commands, but the hosted jobs
+  have not run on GitHub yet. Treat CI and [physical-device CI](#continuous-integration)
+  as unverified until the first green run.
+- The Zig `libElectrobunCore` is compiled for Android arm64, verified, packaged
+  into `lib/arm64-v8a/`, and loaded by the Bun main process with `bun:ffi`. On
+  the device it currently covers installation identity, Insights and error
+  plumbing; the window, webview and transport exports still need the desktop
+  native wrapper. The request path to the app remains the Kotlin loopback
+  transport. See [Native core](#native-core-libelectrobuncorso).
+</Aside>
+
+## Quick start
+
+```bash
+electrobun android init
+electrobun android dev            # build (debug), install, hot reload, logcat
+electrobun android build --apk
+electrobun android build --aab --mode=release --backend=gradle
+electrobun android install        # alias: run
+electrobun android logs --level=warn
+electrobun android diag
+electrobun android clean
+```
+
+`init` generates the Gradle project, `dev` builds, installs, launches, hot-reloads
+and streams logcat, `install` (alias `run`) launches the existing APK, `logs`
+streams or filters logcat, `diag` reports device, app, runtime and artifact state,
+and `clean` removes generated projects, payloads and artifacts while keeping the
+Bun runtime cache and the stable debug keystore (`clean --all` removes those too).
+
+When running from the Electrobun repo, the same commands are available through
+Bun:
+
+```bash
+bun package/src/mobile/cli.ts android dev --root=/path/to/app
+```
+
+Artifacts land in `artifacts/android` (APK/AAB). Generated native projects and
+the packaged web payload land under `build/mobile`.
+
+## Development workflow (hot reload)
+
+`android dev` keeps the installed debug app running and serves it from the host:
+
+```
+host: Bun dev server 127.0.0.1:<port> ── adb reverse ──► device: 127.0.0.1:<port>
+                                                     └──► WebView + Bun main
+```
+
+1. It builds a **debug** APK (never release), installs it, force-stops the old
+   process, launches `<packageId>/.ElectrobunActivity`, and tunnels the loopback
+   port with `adb reverse tcp:<port> tcp:<port>`.
+2. The launch intent carries `electrobun.devUrl`; only debuggable builds read it,
+   so a release APK cannot be pointed at a development server. When a port is not
+   given, the server binds an ephemeral one.
+3. HTML served by the dev server gets a tiny reload client injected at request
+   time. It connects to `/__electrobun/hmr` (SSE) and is never written into the
+   APK.
+4. The Bun main process is also served from the dev server; on restart the host
+   downloads `/__electrobun/bun/main.js` into `filesDir` and starts it again.
+5. The generated network security config permits cleartext only for `127.0.0.1`
+   and `localhost`; every other host still requires HTTPS, and release builds
+   ignore the development extras entirely.
+
+### Per-module HMR
+
+In development, every reachable local module (`.ts`, `.tsx`, `.js`, `.jsx`,
+`.mjs`, `.cjs`) is emitted as its own chunk plus a manifest. A changed module is
+fetched by URL and evaluated in place instead of reloading the WebView. Opt in
+from a module with the same API Vite uses:
+
+```ts
+if (import.meta.hot) {
+  import.meta.hot.accept((next) => {
+    // This module was replaced; apply the new exports.
+    render(next);
+  });
+  import.meta.hot.dispose((data) => {
+    data.scrollTop = window.scrollY;
+  });
+}
+```
+
+A module can also accept a dependency with
+`import.meta.hot.accept(["./dep"], callback)`. An accepted update keeps page
+state (canvas, scroll position, module `data`) and invalidation follows the real
+source-import graph. When no loaded module accepts the change, the dev client
+falls back to a full renderer reload and logs
+`no accepting module boundary; reloading renderer`; that is a reload, not HMR.
+
+Production builds never emit the manifest or per-module chunks, and
+`import.meta.hot` remains tree-shaken away.
+
+### What a change triggers
+
+| Changed file | Result |
+| --- | --- |
+| CSS that the page links | The `<link>` is swapped in place; no reload, no state loss |
+| Renderer module with an accepting boundary | Changed chunks are evaluated in place; no reload, page state kept |
+| Renderer module without an accepting boundary, an added/removed module, HTML or a copied asset | The renderer is rebundled and the WebView reloads (fast, page state resets) |
+| Bun main-process source (`build.android.bun`) | `main.js` is rebundled, downloaded and the Bun process restarts; the Activity and WebView stay alive |
+| `electrobun.config.ts`, icon, splash | The APK is rebuilt, reinstalled and relaunched (slowest) |
+| Broken code | The error overlay shows `file:line:column`; the last good payload and page state stay on screen |
+
+The dev server keeps serving the last good payload while a rebuild fails, and
+web rebuilds go to a fresh `build/mobile/dev/web-<n>` folder that the server
+switches to, so a failed compile cannot delete the running payload. Config, icon
+and splash changes need a new APK because they are compiled into resources and
+the manifest; there is no way to hot-swap them.
+
+### Flags
+
+| Flag | Effect |
+| --- | --- |
+| `--no-watch` | Build, install and stream logs, but ignore file changes |
+| `--no-build` | Reuse the existing APK (still installs and streams) |
+| `--no-logs` | Do not stream logcat |
+| `--port=<n>` | Pin the loopback port (default: ephemeral) |
+| `--level=<priority>` / `--tag=<tag>` / `--all-logs` | logcat filtering |
+
+Ctrl+C stops the session: the dev server closes and every `adb reverse` entry it
+created is removed. One device is handled per session; use `--device=<serial>`
+when several are attached.
+
+Measured on the RMX3472 (Android 16) against the Android Lab app:
+
+| Operation | Time |
+| --- | --- |
+| Initial debug APK (toolchain) | ~21.5 s |
+| Install + launch | ~1.5–2.2 s |
+| Local module HMR | no reload; ~150-300 ms, page state kept |
+| CSS hot-swap | no reload; ~170-260 ms |
+| Renderer reload | ~120–230 ms |
+| Bun main-process restart | ~0.5–1 s (same Activity pid) |
+| APK rebuild after a config edit | ~29 s (includes reinstall + relaunch) |
+
+## Android runtime (Bun main process)
+
+Android runs the application's main process on the real Bun runtime instead of
+the WebView's JavaScript engine:
+
+```
+WebView ── window.electrobun.mobile ──► Kotlin host ── TCP 127.0.0.1 ──► Bun child
+        ◄── __electrobunMobileResolve ──        ◄── newline JSON ──
+```
+
+- The packaged runtime is `lib/arm64-v8a/libbun.so`, because Android only
+  executes binaries from `applicationInfo.nativeLibraryDir`.
+- `Bun.build` bundles the app entrypoint to `assets/bun/main.js`; the host copies
+  it to `filesDir/electrobun/main.js` and starts it with
+  `ELECTROBUN_ANDROID_PORT`.
+- `electrobun/main` resolves to the same SDK with an Android backend. Kotlin handles platform operations, and Bun loads the Android Zig core through FFI.
+- Channels listed in the host (`app.getInfo`, `app.showToast`, `app.vibrate`,
+  `clipboard.*`, `system.share`, `app.exit`, `app.setKeepAwake`,
+  `app.openExternal`, `permissions.request`) are answered natively. Every other
+  channel is forwarded to the Bun main process.
+
+```ts
+build: {
+  bun: { entrypoint: "src/bun/index.ts" },
+  android: {
+    // bun: { binary: "vendor/bun-android-arm64" },
+  },
+},
+```
+
+Android inherits the declared `build.bun` entrypoint and bundler options.
+Keep `build.android.bun` for Android overrides such as the runtime binary.
+Set `build.android.bun: false` for an APK that runs only the WebView.
+
+The resolver refuses a non-ARM64 ELF, so a Linux ARM64 `bun` cannot be silently
+packaged as Android support.
+
+### Getting the Bun runtime
+
+Download Bun's official Android arm64 build and place it at
+`<buildFolder>/mobile/runtime/arm64-v8a/bun`, or point
+`ELECTROBUN_BUN_ANDROID` / `build.android.bun.binary` at it:
+
+```bash
+curl -L -o bun-android.zip \
+  https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-aarch64-android.zip
+unzip bun-android.zip
+mkdir -p build/mobile/runtime/arm64-v8a
+cp bun-linux-aarch64-android/bun build/mobile/runtime/arm64-v8a/bun
+```
+
+## Native core (libElectrobunCore.so)
+
+The Android build compiles the same Zig core desktop uses (`package/src/core`)
+for `aarch64-linux-android.<minSdk>` in `ReleaseSafe`. Zig has no Android libc
+built in, so `build.zig` generates the libc configuration Zig needs from the
+NDK: `include_dir`, `sys_include_dir`, and the API-level `crt_dir` and `cc_dir`.
+No native-core behaviour is reimplemented for Android.
+
+The library is built and packaged when the Android build includes Bun, because
+the Bun main process is its only consumer on the device. A view-only APK needs
+neither Zig nor an NDK.
+
+- **ABI**: `arm64-v8a`. Bun's official Android runtime is arm64 only, so
+  `build.android.bun` requires `"arm64-v8a"` in `build.android.abis`; the config
+  is rejected otherwise.
+- **Location in the APK**: `lib/arm64-v8a/libElectrobunCore.so`, next to
+  `libbun.so`. Android extracts both into
+  `applicationInfo.nativeLibraryDir`, the only directory Bun may `dlopen` from.
+- **Metadata**: `build/mobile/android/electrobun-mobile.json` records the
+  SHA-256, target triple, SONAME, `NEEDED` entries and exported symbols.
+
+### Toolchain discovery
+
+| Tool | Order |
+| --- | --- |
+| Zig | `zig` build option, `ELECTROBUN_ZIG`, `<package>/vendors/zig/zig`, `~/.electrobun-tools/zig-0.17.0/zig`, `PATH` |
+| NDK | `ndk` build option, `ELECTROBUN_ANDROID_NDK`, `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT`, `ANDROID_NDK`, `ndk/<version>` under the Android SDK |
+
+Use Zig 0.17.0 or newer. The NDK supplies the headers, the API-level CRT objects
+and `libc.so`; one installed with `sdkmanager "ndk;28.2.13676358"` is enough.
+
+### Build-time verification
+
+Packaging stops if the built object is not a 64-bit AArch64 shared library, has
+no dynamic section, lacks an exported symbol the Android bridge calls
+(`installationConfigure`, `getInstallationId`, `freeCoreString`,
+`insightsConfigure`, `insightsTrack`, `insightsSetEnabled`, `insightsGetState`,
+`insightsFlush`, `insightsShutdown`, `electrobun_core_last_error`), does not
+depend on `libc.so`, or declares a SONAME other than `libElectrobunCore.so`.
+
+`android build` validates the finished APK/AAB too: a Bun build without
+`lib/arm64-v8a/libElectrobunCore.so` (or `libbun.so`, or
+`assets/bun/main.js`) fails as `validation-failed`.
+
+### Device check
+
+With the built demo installed on a connected phone, this opt-in test launches
+the app twice and asserts the staged library, the loaded core, a stable
+installation id across a core restart and a process restart, that application
+channels are served after the restart, and that the Bun runtime never exits with
+the `SIGIO` death code (`157`). Run it with:
+
+```bash
+ELECTROBUN_ANDROID_DEVICE_TEST=1 \
+ELECTROBUN_ANDROID_SERIAL=<serial> \
+ELECTROBUN_ANDROID_DEVICE_PACKAGE=dev.electrobun.hellomobile \
+bun test package/src/mobile/__tests__/native-core-device.test.ts
+```
+
+Logcat tags: `ElectrobunCore` (library staged, Bun-ready core status) and
+`ElectrobunBun` (Bun process output, including the restart probe).
+
+### Loading and ownership
+
+The Kotlin host passes the extracted library path and app facts to the Bun child
+process:
+
+| Variable | Value |
+| --- | --- |
+| `ELECTROBUN_ANDROID_CORE_LIB` | absolute path of `libElectrobunCore.so` |
+| `ELECTROBUN_ANDROID_STORAGE` | app `filesDir` |
+| `ELECTROBUN_ANDROID_APP_ID` | Android package id |
+| `ELECTROBUN_ANDROID_VERSION` | version name |
+| `ELECTROBUN_ANDROID_BUILD_HASH` | build hash |
+| `ELECTROBUN_ANDROID_CHANNEL` | `dev`, `canary` or `stable` |
+| `ELECTROBUN_ANDROID_INSIGHTS_ENABLED` | optional opt-in for collection |
+
+The Bun main process `dlopen`s that exact file with `bun:ffi`, calls
+`installationConfigure` and `insightsConfigure`, and serves the result over
+channels:
+
+| Channel | Result |
+| --- | --- |
+| `core.status` | `library`, `available`, `configured`, `insights`, `enabled` (effective), `requested` (stored choice), `collectionAllowed`, `installationId`, `appId`, `channel`, `error` |
+| `core.installationId` | the installation id, or `null` |
+| `core.track` | `{ ok, error }` for `{ name, properties? }` |
+| `core.setEnabled` | `{ ok, error }` for `{ enabled }` |
+| `core.flush` | `{ ok, error }` |
+| `core.restart` | `{ previous, current, stableInstallationId }` after a real shutdown and re-init |
+
+Ownership stays split:
+
+- **Kotlin** owns the Android lifecycle, permissions, clipboard, toasts, and the
+  loopback transport.
+- **The Bun main process** owns application channels and the FFI handle to the
+  native core.
+- **The native core** owns installation identity, Insights storage and the
+  reporter, writing to the same app-private layout desktop uses.
+- **The WebView** owns rendering and calls the bridge.
+
+Insights collection is **off** unless `insights.enabled` is true in
+`electrobun.config.ts`, `ELECTROBUN_ANDROID_INSIGHTS_ENABLED` is truthy, or
+`core.setEnabled(true)` is called; the core still applies its channel
+policy. The app id comes from `insights.appId`, or from the sanitized package id
+when no Insights block is configured. `insightsGetState` reports what collection
+actually does, separately from the stored preference, so a host never claims
+collection it does not have. Two consequences are visible on the demo:
+
+- `core.setEnabled(true)` persists the choice, but collection stays off when the
+  channel policy forbids it. Dev builds may only collect against an explicitly
+  enabled `http` endpoint; the Android bridge uses the public HTTPS API, so a
+  `dev` channel never submits events. `core.status` shows
+  `enabled: false`, `requested: true`, `collectionAllowed: false`.
+- `core.track` then returns `{ ok: false, error: "Insights collection is
+  disabled for this build channel; ..." }`. The reason comes from
+  `electrobun_core_last_error`, not from a JavaScript guess.
+
+Shutdown flushes and joins the reporter, so exiting does not leave a worker
+behind.
+
+Three platform details are worth knowing:
+
+- `std.Io.Threaded` interrupts a worker blocked in a syscall with `SIGIO`, and
+  installs a do-nothing handler for it. On Android that libc install does not
+  take effect: bionic's `struct sigaction` is 32 bytes while Zig's libc binding
+  describes the 152-byte glibc layout, so `SIG_DFL` stays and the first
+  cancellation signal kills the process. The Core installs the no-op action
+  through the kernel `rt_sigaction` syscall after every pool init instead, and
+  leaves it installed for the process lifetime. Without that guard, shutting the
+  reporter down killed the Bun child with `128 + 29 = 157`.
+- The core's atomic writes use `renameat2(RENAME_NOREPLACE)` on Android instead
+  of the desktop hard-link path. `untrusted_app` SELinux policy forbids hard
+  links (`neverallow untrusted_app file_type:file link`), so the desktop path
+  fails with `EACCES` on a real device.
+- The desktop updater handoff (`posix_spawn`) is stubbed on Android: bionic only
+  exposes it from API 28, and Android updates go through the platform package
+  installer.
+
+Finishing the activity still uses the existing host shutdown path: `BunRuntime`
+writes `{"type":"shutdown"}` and then destroys the child, so the runtime usually
+ends by `SIGTERM` (`143`) rather than by handling the frame. The in-process
+`core.restart` probe is what exercises reporter shutdown and re-initialization
+on the device.
+
+The core does not own the window, webview or transport yet; those exports need
+the desktop native wrapper, so the Kotlin loopback transport remains the
+supported path on Android.
+
+## Android platform API (SDK surface)
+
+Android runs the **real** main-process SDK. `electrobun/main` is aliased to the
+Android entry, which re-exports `BrowserWindow`, `BrowserView`, `Utils`, RPC,
+events, `PATHS` and the rest, and installs a host bridge instead of the desktop
+FFI. `ELECTROBUN_HOST_BRIDGE=1` selects that mode; `ffi.request.*` then travels
+to Kotlin as `host-request` frames and is answered with `host-response` frames.
+
+| Desktop concept | Android implementation |
+| --- | --- |
+| `BrowserWindow` | Activity window; title, show/hide, full screen (immersive), frame cache |
+| `BrowserView` | The single system WebView (`views://` assets, HTML, navigation, JS eval, find-in-page, zoom) |
+| Webview RPC | `BrowserView.defineRPC` handlers; replies are evaluated as `window.__electrobun.receiveMessageFromHost(...)` |
+| Webview events | `webview.on(...)` reports navigation, DOM ready and load milestones from WebViewClient and the preload. `will-navigate` carries a JSON detail with the URL and the navigation-rule decision. Main-frame WebView and HTTP errors also emit `load-failed`. |
+| Renderer SDK | The real `electrobun/view` `Electroview`; the build injects `__electrobun/preload.js`, which provides the SDK bridge globals |
+| `Screen` | One physical display: `getPrimaryDisplay`, `getAllDisplays` (one entry) and `getCursorScreenPoint` (`{x: 0, y: 0}`, no pointer on touch devices); `captureRegion` returns `null` |
+| `Session` | Synchronous reads use a Bun mirror keyed by partition. Android uses a shared WebView `CookieManager`. Cookies set by a page or persisted across a Bun restart can be missing from the mirror. |
+| `BuildConfig` / `Installation` | Package metadata from `ELECTROBUN_ANDROID_*` environment variables; the installation id is owned by the native core |
+| `Utils.openExternal` / `openPath` | Android `ACTION_VIEW`; `content://` URIs open directly, app-private files are exposed through the generated `ElectrobunFileProvider`, directories and other paths return `false` |
+| `Utils.clipboard*` | Text and image reads use a Bun snapshot of the system `ClipboardManager`. Android can restrict clipboard reads while the app is unfocused. Image writes use a cache file exposed through FileProvider. |
+| `Utils.openFileDialog` | Opens the system document picker. It defaults to choosing files and accepts MIME types or file extensions as filters. Request directory mode explicitly to get a tree `content://` URI. Readable selected files are copied into app cache, while a failed copy can leave the original URI. Cancellation returns an empty list. Picker launch and concurrency errors reject the promise. |
+| `Utils.showMessageBox` | `AlertDialog` with the given button labels |
+| `Utils.showNotification` and `Utils.showNotificationAsync` | Post through Android `NotificationManager`. Request permission separately on Android 13 and later. Use the async API to observe rejection when notifications are disabled for the app or channel. Native taps carry the ID and optional JSON data. The Activity queues early taps until Bun is ready. |
+| `Utils.quit` | `finishAffinity` |
+| App/device info, network | `app.getInfo` / `app.network` on the mobile bridge |
+| iOS-style extras (toast, vibrate, share, permissions) | `window.electrobun.mobile` channels (`app.showToast`, `app.vibrate`, `system.share`, `permissions.request`) |
+
+Shutdown is a handshake: the host writes `{"type":"shutdown"}`, Bun flushes the
+native core and replies `{"type":"shutdown.ack"}`, then exits `0`; the host
+closes the socket and reaps the child, with a bounded force-kill fallback.
+
+Renderer JS can call `Electroview`/RPC exactly like desktop:
+
+```ts
+import { Electroview } from "electrobun/view";
+
+const rpc = Electroview.defineRPC<MyRPC>({ handlers: { requests: {}, messages: {} } });
+new Electroview({ rpc });
+```
+
+Not implemented (predictable errors or explicit `false`): tray, application and
+context menus, dock APIs, global shortcuts, window geometry and manipulation
+(position, size, frame, always-on-top, minimize/maximize/restore), screen capture,
+WGPU/GPU windows, the updater, `Socket` WebSocket transport, and cross-app file
+paths. Unsupported window controls return `false`; `Screen` reports one display
+and a `{x: 0, y: 0}` cursor. `Utils.paths` uses the app-private Android layout
+(`home`/`appData` = `filesDir`, `cache`/`temp` = `cacheDir`, `config` and `logs`
+under `filesDir`).
+
+## Configuration
+
+Mobile settings are optional and live next to the desktop platform settings:
+
+```ts
+import type { ElectrobunConfig } from "electrobun";
+
+export default {
+  app: {
+    name: "My App",
+    identifier: "com.example.myapp",
+    version: "1.4.0",
+  },
+  build: {
+    views: {
+      mainview: { entrypoint: "src/mainview/index.ts" },
+    },
+    copy: {
+      "src/mainview/index.html": "views/mainview/index.html",
+      "src/mainview/index.css": "views/mainview/index.css",
+    },
+    android: {
+      packageId: "com.example.myapp",
+      minSdk: 24,
+      targetSdk: 36,
+      versionCode: 10400,
+      abis: ["arm64-v8a"],
+      icon: "assets/icon.png",
+      permissions: ["camera", "vibrate"],
+      orientation: "portrait",
+      backend: "auto",
+      format: "apk",
+    },
+  },
+} satisfies ElectrobunConfig;
+```
+
+Defaults keep existing projects working:
+
+| Setting | Default |
+| --- | --- |
+| `android.packageId` | `app.identifier`, sanitized for Android |
+| `android.minSdk` | `24` |
+| `android.targetSdk` | `36` |
+| `android.versionCode` | derived from `app.version` (`1.2.3` → `10203`) |
+| `android.abis` | `["arm64-v8a"]` |
+| `android.permissions` | `["android.permission.INTERNET"]` |
+| `android.backend` | `"auto"` |
+| `android.format` | `"apk"` |
+
+The generated manifest always adds `INTERNET`, `ACCESS_NETWORK_STATE`, `VIBRATE`
+and `POST_NOTIFICATIONS` on top of the configured permissions; the WebView needs
+network access and the host reports device/network state and notifications.
+
+`targetSdk` defaults to `36`: Google Play requires new apps and updates to
+target Android 16 (API 36) for submissions after August 2026. Lower it only for
+private or sideloaded builds, and install a matching SDK platform.
+
+The start document is the HTML destination in `build.copy` that matches the
+start view (`views/<view>/index.html`). Override the view with
+`build.android.startView` or `--view=<name>`.
+
+An Android build that includes Bun bundles its entrypoint to
+`assets/bun/main.js`. The runtime is packaged as `libbun.so`, and the
+native core is compiled and packaged too. It therefore requires Zig 0.17+ and an
+NDK, and it requires `"arm64-v8a"` in `build.android.abis`.
+
+## CLI
+
+```
+electrobun android <init|generate|dev|run|install|build|logs|diag|clean|doctor> [options]
+electrobun mobile  <build|generate|doctor> [options]
+
+--target=android       Mobile target (default: android for the android group)
+--mode=debug|release   Build mode (default: debug; dev always uses debug)
+--env=<name>           Build environment (default: ELECTROBUN_BUILD_ENV or "dev")
+--view=<name>          View to load first
+--backend=auto|toolchain|gradle   Android backend
+--format=apk|aab       Android artifact format
+--apk / --aab          Shorthand for --format
+--device=<serial>      adb device serial for dev/run/install/logs/diag
+--no-build             dev/install: use the existing APK instead of rebuilding
+--no-logs              dev: do not stream logcat
+--watch / --no-watch   dev: reload on file changes (default: on)
+--port=<n>             dev: loopback development server port (default: random)
+--level=<priority>     logs/dev: logcat priority (verbose..silent, default info)
+--tag=<tag>            logs/dev: extra logcat tag (repeatable)
+--all-logs             logs/dev: logcat without tag filtering
+--all                  clean: also remove the Bun runtime and debug keystore
+--out=<dir>            Artifact output directory
+--root=<dir>           Project root (default: nearest electrobun.config.ts)
+--sdk=<dir>            Android SDK root override
+--project-only         Generate the native project without building
+--json                 Machine-readable output
+--verbose              Command details and error stacks
+```
+
+`android dev` resolves the device **before** building, so a disconnected or
+unauthorized phone fails fast. It then builds a debug APK, installs it with
+`adb install -r`, force-stops the previous process, launches
+`<packageId>/.ElectrobunActivity`, and streams logcat filtered to
+`ElectrobunBun`, `ElectrobunCore`, `chromium` and `AndroidRuntime`.
+
+`android install` (alias `run`) installs and launches the newest APK in the
+artifact folder without rebuilding. `android logs` streams logcat for the app
+until Ctrl+C, and `android diag` prints the device model and API level, whether
+the package is installed, its pid and foreground state, the Bun runtime facts
+read from logcat, the artifact contents, and the resolved config.
+
+Exit codes: `0` success, `1` build failure, `2` invalid usage or configuration,
+`3` unsupported platform, `4` missing SDK or toolchain.
+
+`electrobun mobile doctor` reports the detected Android SDK, build-tools,
+platform, JDK, Kotlin, Gradle, adb and NDK.
+
+### Generated project ownership
+
+The Gradle project lives under `build/mobile/android` and is build output, not
+user source: `init`/`generate` rewrite it on every run, and `clean` deletes it.
+App customizations belong in `electrobun.config.ts` and `src/` (or in a channel
+the main process serves). The generated `electrobun-mobile.json` records the
+package id, version code, ABI list, the Bun main-process entry, and the native
+core's hash, target and exports so a rebuild can be audited.
+
+## How views are packaged
+
+1. Every `build.views` entry is bundled with Bun into
+   `build/mobile/web/views/<name>/`.
+2. Every `build.copy` entry is copied to its configured destination.
+3. The bundled entrypoint gets a `<script type="module">` tag appended to the
+   view's HTML when the document does not already reference it, so a document
+   that only links its CSS still boots its view code.
+4. `__electrobun/bridge.js` is written and injected after `<head>` in every
+   HTML document.
+5. The payload is copied into the generated project: Android assets at
+   `app/src/main/assets/www`.
+
+Android serves the payload from `https://appassets.local/` through
+`WebViewClient.shouldInterceptRequest`, so ES modules, `fetch` and relative
+paths behave like a normal site. `views://` URLs map to the same payload. The
+host therefore needs no `file://` access and no network server.
+
+The generated Android host opts into edge-to-edge layouts (mandatory from
+targetSdk 35, and enforced for targetSdk 36 on Android 16) and insets the
+webview with the system bars and display cutout, so pages never render under
+the status bar or the gesture bar.
+
+## JavaScript bridge
+
+The injected script exposes `window.electrobun.mobile`:
+
+```ts
+const info = await window.electrobun.mobile.invoke("app.getInfo");
+await window.electrobun.mobile.invoke("app.showToast", { message: "Saved" });
+// Third argument overrides the default 30s reply timeout (file pickers can
+// legitimately take longer while the user browses).
+const picked = await window.electrobun.mobile.invoke("demo.pick", undefined, 120_000);
+const unsubscribe = window.electrobun.mobile.on("lifecycle.resume", () => {
+  refresh();
+});
+```
+
+Native channels:
+
+| Channel | Payload | Result |
+| --- | --- | --- |
+| `app.getInfo` | – | name, identifier, version, build number, platform, OS |
+| `app.openExternal` | `{ url }` | opens http, https, mailto, tel, sms |
+| `app.showToast` | `{ message }` | transient native toast |
+| `app.vibrate` | – | device vibration / haptic |
+| `app.setKeepAwake` | `{ enabled }` | screen idle timer |
+| `app.exit` | – | exits the app |
+| `clipboard.readText` | – | clipboard text |
+| `clipboard.writeText` | `{ text }` | writes the clipboard |
+| `system.share` | `{ text, title? }` | native share sheet |
+| `permissions.request` | `{ permission }` | requests camera, microphone, photos or notifications |
+
+Events: `bridge.ready`, `lifecycle.resume`, `lifecycle.pause`,
+`lifecycle.background`.
+
+Unknown channels reject with an unsupported-channel error, so the bridge never
+silently succeeds.
+
+## Android
+
+### Backends
+
+- `toolchain` (default when no Gradle is installed): `aapt2` + `kotlinc` + `d8`
+  + `zipalign` + `apksigner`. Produces APKs and needs no Gradle. This is the
+  path that produced the validated APK.
+- `gradle`: runs the generated Gradle project and is required for AAB output.
+  `auto` prefers Gradle when it is available, otherwise the toolchain.
+- `aab` cannot be produced by `toolchain`. Use `--format=aab --backend=gradle`.
+
+### Signing
+
+- Debug builds are signed with a generated debug keystore.
+- Release builds use `build.android.signing`
+  (`keystore`, `storePassword`, `keyAlias`, optional `keyPassword`). Every value
+  can come from the environment, which is what CI runs use:
+
+  | Variable | Value |
+  | --- | --- |
+  | `ELECTROBUN_ANDROID_KEYSTORE` | keystore path (absolute or project-relative) |
+  | `ELECTROBUN_ANDROID_STORE_PASSWORD` | keystore password |
+  | `ELECTROBUN_ANDROID_KEY_ALIAS` | key alias |
+  | `ELECTROBUN_ANDROID_KEY_PASSWORD` | key password (defaults to the store password) |
+
+  Environment values win over `electrobun.config.ts`, so a checked-in config can
+  name the alias and keystore path while the passwords stay out of the repo.
+  Passwords reach `apksigner` and Gradle through the child environment
+  (`env:`/`System.getenv`), never through the command line, so they do not appear
+  in `--verbose` command logs.
+- Gradle release APKs left unsigned by AGP are signed with the same material.
+  AAB signing uses the generated `signingConfigs` block.
+- A release without signing still produces the artifact: an APK is left unsigned
+  and a bundle is left unsigned for Play App Signing. Both pass structural
+  validation, keep `validated: true`, and carry a warning saying what to do; an
+  unsigned APK cannot be installed until you sign it.
+
+### Requirements
+
+- Android SDK with `build-tools`, a platform matching `targetSdk`, and `adb`
+  (optional).
+- JDK 17+ (`JAVA_HOME` or PATH). Gradle 8.11.x supports JDK 17–23; Gradle on a
+  newer JDK fails during configuration (`What went wrong: 25.0.2`), so point
+  `JAVA_HOME` at Android Studio's bundled JBR 21 or a JDK 17/21 install for AAB
+  builds. The generated wrapper properties pin Gradle 8.11.1, and `GRADLE_HOME`
+  or `gradle` on PATH is used when the wrapper jar is absent.
+- A Kotlin compiler for the toolchain backend: `KOTLIN_HOME`, `kotlinc` on PATH,
+  or the compiler bundled with Android Studio. Gradle downloads its own Kotlin.
+
+`electrobun mobile doctor --target=android` names the missing piece.
+
+### Continuous integration
+
+`.github/workflows/android.yml` has four jobs:
+
+| Job | Runner | What it does |
+| --- | --- | --- |
+| `test` | ubuntu-24.04 | preload payload, typecheck, `bun test src/mobile/__tests__` |
+| `apk` | ubuntu-24.04 | debug APK through the toolchain backend, asserts debug signing and validation |
+| `aab` | ubuntu-24.04 | release AAB through Gradle 8.11.1, asserts an unsigned bundle plus its warning |
+| `device` | self-hosted (`android`) | optional: builds, installs and runs `diag` against a connected phone |
+
+The APK and AAB jobs build a generated web-only sample
+(`.github/actions/android-ci-sample`), so they need neither the Android Bun
+runtime nor an NDK. Dispatch with `device: true` to run the device job. These jobs
+have not run on GitHub yet; the commands are the ones verified locally.
+
+### Runtime limitations
+
+These are known gaps, not silently-emulated desktop APIs:
+
+- **Native core is partial**: `libElectrobunCore` is compiled, verified and
+  loaded, but only its installation-identity, Insights and error exports are
+  reachable today. Window, webview and transport exports need the desktop native
+  wrapper, so the Kotlin loopback transport remains the supported request path.
+  Desktop-only exports (`startEventLoop`, tray/menu/dialog, screen capture) are
+  absent.
+- **Hot reload is debug-only**: the development server needs a debuggable build
+  plus `adb reverse`; release builds never read the development intent extras.
+  Local renderer modules can hot-update in place when a loaded module accepts
+  the change, and CSS always swaps in place. Without an accepting boundary, or
+  when a module is added or removed, the renderer reloads and page state resets.
+  A config, icon or splash change rebuilds and reinstalls the APK.
+- **Host-owned channels only**: `app.*`, `clipboard.*`, `system.share` and
+  `permissions.request` are implemented natively. The real main-process SDK adds
+  `Screen`, `Session`, `BuildConfig`/`Installation`, Insights, notifications,
+  clipboard images, `openPath`/`openFileDialog` and webview/window events on top
+  of those channels. Trays, menus, window geometry, GPU windows, screen capture
+  and the updater remain absent; a channel that needs them must be implemented in
+  the Bun main process and forwarded.
+- **Session cookies are mirrored**: `Session.cookies` reads and writes an
+  in-memory partition mirror and flushes writes to the WebView `CookieManager`.
+  Cookies set directly by page JavaScript are not visible to the synchronous
+  mirror (the host can still report them through `CookieManager`). Use the host
+  bridge for cookies that both sides must see immediately.
+- **One Activity, one WebView**: additional `BrowserWindow`/`BrowserView`
+  instances retarget the single system WebView instead of opening native
+  windows. Partitions share that WebView's `CookieManager`; there is no
+  per-partition browser profile.
+- **One ABI at a time**: the packaged Bun runtime and native core are
+  arm64-v8a. The config keeps an ABI list for future targets, but a device
+  without arm64 support cannot run the Bun main process.
+- **Debug keystore stays stable** at `build/mobile/debug.keystore` so
+  `adb install -r` can update an installed debug app. Deleting it makes the new
+  APK un-installable over the old one.
+
+## Troubleshooting
+
+- **`missing-sdk` / `missing-toolchain`**: run `electrobun mobile doctor`, then
+  install the named SDK package or set `ANDROID_HOME`, `JAVA_HOME`,
+  `KOTLIN_HOME`, `ELECTROBUN_ZIG`, or `ANDROID_NDK_HOME`.
+- **`invalid-config`**: the message names the field. Common causes are an
+  unknown start view, no HTML in `build.copy`, an absolute icon path, or
+  `build.android.bun` without `"arm64-v8a"` in `build.android.abis`.
+- **`validation-failed`**: the build finished but the artifact did not contain
+  the manifest, dex, resources or web payload, the Bun runtime, the native core,
+  or the package id / SDK levels did not match the configuration.
+- **Gradle says `What went wrong: 25.0.2`**: the Gradle version pinned by the
+  generated project does not support the JDK in `JAVA_HOME`. Use JDK 17–23
+  (Android Studio's JBR 21 works) or upgrade Gradle in the wrapper properties.
+- **`android dev` says `No Android device with serial ...`**: `adb devices`
+  lists nothing or the phone is unauthorized. Unlock it, accept the USB debugging
+  prompt, and retry; the CLI looks the device up before building.
+- **`android dev` renders but never reloads**: check that the WebView reached
+  `http://127.0.0.1:<port>` (`diag` and logcat show `ElectrobunDev` lines) and
+  that `adb reverse --list` contains the port. A VPN or another `adb` server can
+  take over the connection; restart the session.
+- **A renderer change reloads instead of hot-updating**: no loaded module
+  accepts the change. Add `import.meta.hot.accept(...)` to the changed module or
+  one of its importers. Added or removed modules, HTML and copied assets always
+  reload; logcat shows `no accepting module boundary` when this fallback runs.
+- **Hot reload does nothing on a release build**: expected. Release builds are
+  not debuggable, so `electrobun.devUrl`/`electrobun.devCommand` extras are
+  ignored. Use `android dev` (debug) for hot reload.
+- **Core not available on the device**: logcat tag `ElectrobunCore` says whether
+  `libElectrobunCore.so` was staged and what `core.status` reports. A missing
+  library means the build predates the core or the ABI filter dropped it; a
+  `dlopen` error usually means an ABI mismatch. Check `core.status.error` from
+  the app rather than assuming the calls work.
+- **`core.track` rejected on a dev build**: expected. The core only collects on
+  a `dev` channel against an explicitly enabled `http` endpoint; the bridge uses
+  the public HTTPS API. Use a `canary` or `stable` build to collect, or point a
+  test build at a loopback endpoint. `core.status` shows the same distinction as
+  `enabled` / `requested` / `collectionAllowed`.
+- **Bun runtime exits with code `157`**: `128 + SIGIO`, which means the Core's
+  cancellation-signal guard did not install. Rebuild `libElectrobunCore.so` for
+  Android; the host does not install signal handlers on the runtime's behalf.
+- **Blank page**: confirm the HTML destination is `views/<view>/index.html`.
+  If your document loads its own bundle, make sure the `src` matches the file
+  Bun emits; otherwise the build appends the tag for you.

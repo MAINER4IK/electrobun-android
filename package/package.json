@@ -59,6 +59,8 @@
 		"./bun/webgpu": "./dist/api/sdks/main/entries/webgpu.ts",
 		"./bun/wgpu-view": "./dist/api/sdks/main/entries/wgpu-view.ts",
 		"./rpc": "./dist/api/sdks/main/entries/rpc.ts",
+		"./mobile": "./dist/api/mobile/index.ts",
+		"./mobile/cli": "./dist/api/mobile/cli.ts",
 		"./view": "./dist/api/browser/index.ts",
 		"./browser/ui": "./dist/api/browser/ui/index.ts",
 		"./browser/ui/jsx-runtime": "./dist/api/browser/ui/jsx-runtime.ts",

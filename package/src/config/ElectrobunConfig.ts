@@ -4,6 +4,7 @@
  */
 
 import type { WindowsWebView2Permission } from "./windowsPermissions";
+import type { AndroidBuildConfig } from "../mobile/types.js";
 
 /** Values that can be embedded in an installer or supplied in install.json. */
 export type InstallerJSONValue =
@@ -681,6 +682,16 @@ export interface ElectrobunConfig {
 			 */
 			icon?: string;
 		};
+
+		/**
+		 * Android build configuration. Enable mobile builds with
+		 * `electrobun android build`.
+		 *
+		 * Mobile builds reuse this project's `build.views` and `build.copy`
+		 * inputs, bundle them with the same view bundler, and wrap them in a
+		 * generated native Android host using the system WebView.
+		 */
+		android?: AndroidBuildConfig;
 	};
 
 	/**

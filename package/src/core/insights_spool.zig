@@ -137,6 +137,13 @@ fn loadOrCreateKey(a: A, io: Io, path: []const u8, key_path: []const u8, max_pla
 }
 
 fn writeAtomic(io: Io, path: []const u8, bytes: []const u8, replace: bool) !void {
+    // Android app sandboxes run as `untrusted_app`, whose SELinux policy
+    // forbids hard links (`neverallow untrusted_app file_type:file link`).
+    // Zig's exclusive atomic create uses linkat(AT_EMPTY_PATH) on an
+    // O_TMPFILE, which the policy rejects with EACCES. Stage a named sibling
+    // and publish it with renameat2(RENAME_NOREPLACE) instead, which keeps
+    // the first-writer-wins contract without linking.
+    if (builtin.abi == .android) return writeAtomicRename(io, path, bytes, replace);
     var file = try Io.Dir.cwd().createFileAtomic(io, path, .{
         .replace = replace,
         .permissions = if (builtin.os.tag == .windows) .default_file else .fromMode(0o600),
@@ -145,6 +152,53 @@ fn writeAtomic(io: Io, path: []const u8, bytes: []const u8, replace: bool) !void
     try file.file.writeStreamingAll(io, bytes);
     try file.file.sync(io);
     if (replace) try file.replace(io) else try file.link(io);
+}
+
+/// Hard-link-free atomic write used on Android. The temporary file lives in
+/// the destination directory so the publish is a rename on one file system.
+fn writeAtomicRename(io: Io, path: []const u8, bytes: []const u8, replace: bool) !void {
+    const cwd = Io.Dir.cwd();
+    const dirname = std.fs.path.dirname(path) orelse ".";
+    const basename = std.fs.path.basename(path);
+    if (!std.mem.eql(u8, dirname, ".")) try cwd.createDirPath(io, dirname);
+    var dir = try cwd.openDir(io, dirname, .{});
+    defer dir.close(io);
+
+    while (true) {
+        var random_bytes: [8]u8 = undefined;
+        io.random(&random_bytes);
+        const random = std.mem.readInt(u64, &random_bytes, .little);
+        const tmp_name = std.fmt.hex(random);
+        var file = dir.createFile(io, &tmp_name, .{
+            .exclusive = true,
+            .permissions = if (builtin.os.tag == .windows) .default_file else .fromMode(0o600),
+        }) catch |err| switch (err) {
+            error.PathAlreadyExists => continue,
+            else => return err,
+        };
+        var closed = false;
+        var published = false;
+        defer {
+            if (!closed) file.close(io);
+            if (!published) dir.deleteFile(io, &tmp_name) catch {};
+        }
+        try file.writeStreamingAll(io, bytes);
+        try file.sync(io);
+        file.close(io);
+        closed = true;
+        if (replace) {
+            try dir.rename(&tmp_name, dir, basename, io);
+        } else {
+            dir.renamePreserve(&tmp_name, dir, basename, io) catch |err| switch (err) {
+                // The identity contract treats an existing destination as a
+                // lost race, not as a failed write.
+                error.PathAlreadyExists => return error.PathAlreadyExists,
+                else => return err,
+            };
+        }
+        published = true;
+        return;
+    }
 }
 
 fn testPath(temp: *std.testing.TmpDir, filename: []const u8) ![]u8 {
@@ -187,6 +241,34 @@ test "encrypted state round trips, randomizes nonces, and preserves exclusive id
         defer key_file.close(io);
         try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), (try key_file.stat(io)).permissions.toMode() & 0o777);
     }
+}
+
+test "rename-based atomic writes publish exclusives and replace existing files" {
+    var temp = std.testing.tmpDir(.{});
+    defer temp.cleanup();
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const path = try testPath(&temp, "dependency.json");
+    defer a.free(path);
+    try writeAtomicRename(io, path, "first", false);
+    const first = try Io.Dir.cwd().readFileAlloc(io, path, a, .limited(32));
+    defer a.free(first);
+    try std.testing.expectEqualStrings("first", first);
+    try std.testing.expectError(error.PathAlreadyExists, writeAtomicRename(io, path, "second", false));
+    try writeAtomicRename(io, path, "second", true);
+    const second = try Io.Dir.cwd().readFileAlloc(io, path, a, .limited(32));
+    defer a.free(second);
+    try std.testing.expectEqualStrings("second", second);
+    // Failed exclusive publishes leave no temporary siblings behind.
+    var stored = try Io.Dir.cwd().openDir(io, std.fs.path.dirname(path).?, .{ .iterate = true });
+    defer stored.close(io);
+    var iterator = stored.iterate();
+    var count: usize = 0;
+    while (try iterator.next(io)) |entry| {
+        try std.testing.expectEqualStrings("dependency.json", entry.name);
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), count);
 }
 
 test "ciphertext, nonce, key, version and truncated envelopes fail without plaintext fallback" {

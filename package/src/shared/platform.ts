@@ -15,6 +15,9 @@ export const OS: SupportedOS = (() => {
 		case "darwin":
 			return "macos";
 		case "linux":
+		case "android":
+			// Android runs the same Bun build as Linux; the Kotlin host owns the
+			// platform operations that differ (windowing, files, notifications).
 			return "linux";
 		default:
 			throw new Error(`Unsupported platform: ${platformName}`);
@@ -31,6 +34,15 @@ export const ARCH: SupportedArch = (() => {
 		default:
 			throw new Error(`Unsupported architecture: ${archName}`);
 	}
+})();
+
+// Android runs the main process as a child of the Kotlin host. The SDK uses
+// this flag to select platform metadata from the host environment and route
+// native operations through the host bridge instead of desktop FFI.
+export const IS_ANDROID: boolean = (() => {
+	if (typeof process === "undefined") return false;
+	if (process.platform === "android") return true;
+	return process.env?.["ELECTROBUN_HOST_BRIDGE"] === "1";
 })();
 
 // Export functions for backwards compatibility if needed

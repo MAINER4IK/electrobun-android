@@ -53,6 +53,9 @@ import { BuildConfig, type BuildConfigType } from "./core/BuildConfig";
 import { Insights, type InsightsConfig, type InsightsProperties } from "./core/Insights";
 import { Installation } from "./core/Installation";
 import { bridge, hasFFI } from "./proc/native";
+import { IS_ANDROID } from "../../shared/platform";
+import { Android } from "./core/Android";
+export type { AndroidInvokeOptions, AndroidDocument, AndroidPickerOptions } from "./core/Android";
 
 // Carrot boot state — populated from __bunnyCarrotBootstrap injected by Bunny Ears
 let _carrotManifest: Record<string, unknown> | null = null;
@@ -147,6 +150,11 @@ export const app = {
 	getInstallationId(): string | null {
 		return Installation.getId();
 	},
+	/** Returns the URL that launched the Android Activity, when it was opened by a deep link. */
+	async getLaunchUrls(): Promise<string[]> {
+		if (!IS_ANDROID || !bridge) return [];
+		return bridge.requestHost<string[]>("getLaunchUrls");
+	},
 	on(name: string, handler: (payload: unknown) => void) {
 		if (bridge) {
 			return bridge.on(name, handler);
@@ -231,6 +239,7 @@ export const app = {
 
 // Named Exports
 export {
+	Android,
 	type RPCSchema,
 	type RPCRequestOptions,
 	type ElectrobunRPCSchema,
@@ -288,6 +297,7 @@ export {
 
 // Default Export
 const Electrobun = {
+	Android,
 	app,
 	BrowserWindow,
 	BrowserView,

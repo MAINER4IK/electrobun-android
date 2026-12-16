@@ -1,4 +1,5 @@
 import { readFileSync } from "fs";
+import { IS_ANDROID } from "../../../shared/platform";
 import type { WindowsWebView2Permission } from "../../../config/windowsPermissions";
 
 export type BuildConfigType = {
@@ -64,12 +65,52 @@ function fallbackBuildConfig(): BuildConfigType {
 	);
 }
 
+function sanitizeAndroidInsightsAppId(value: string | undefined): string {
+	const sanitized = (value ?? "")
+		.trim()
+		.replace(/[^A-Za-z0-9_-]/g, "-")
+		.replace(/-+/g, "-")
+		.slice(0, 128);
+	return sanitized.length > 0 ? sanitized : "electrobun-android";
+}
+
+function readAndroidBoolean(value: string | undefined): boolean | undefined {
+	if (value === undefined || value.trim().length === 0) return undefined;
+	const normalized = value.trim().toLowerCase();
+	if (["1", "true", "yes", "on"].includes(normalized)) return true;
+	if (["0", "false", "no", "off"].includes(normalized)) return false;
+	return undefined;
+}
+
+function androidBuildConfig(): BuildConfigType {
+	const env = process.env;
+	const appId = sanitizeAndroidInsightsAppId(
+		env["ELECTROBUN_ANDROID_INSIGHTS_APP_ID"] || env["ELECTROBUN_ANDROID_APP_ID"],
+	);
+	const enabled = readAndroidBoolean(env["ELECTROBUN_ANDROID_INSIGHTS_ENABLED"]);
+	return withRuntimeMode(
+		{
+			defaultRenderer: "native",
+			availableRenderers: ["native"],
+			insights: {
+				appId,
+				...(enabled === undefined ? {} : { enabled }),
+			},
+		},
+		env["ELECTROBUN_ANDROID_CHANNEL"],
+	);
+}
+
 const BuildConfig = {
 	/**
 	 * Get the build configuration. Loads from build.json on first call, then returns cached value.
 	 */
 	get: async (): Promise<BuildConfigType> => {
 		if (buildConfig) {
+			return buildConfig;
+		}
+		if (IS_ANDROID) {
+			buildConfig = androidBuildConfig();
 			return buildConfig;
 		}
 
@@ -102,6 +143,10 @@ const BuildConfig = {
 	 */
 	getSync: (): BuildConfigType => {
 		if (buildConfig) {
+			return buildConfig;
+		}
+		if (IS_ANDROID) {
+			buildConfig = androidBuildConfig();
 			return buildConfig;
 		}
 

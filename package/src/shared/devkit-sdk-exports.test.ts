@@ -70,7 +70,9 @@ function bundleInputPath(input: string, platform: string = process.platform) {
 }
 
 function resolveBundleInput(input: string) {
-	for (const base of [packageRoot, consumerRoot]) {
+	// Bun reports metafile inputs relative to the process cwd, which is not
+	// necessarily the package or consumer root (for example under a temp dir).
+	for (const base of [process.cwd(), packageRoot, consumerRoot]) {
 		const candidate = resolve(base, bundleInputPath(input));
 		if (existsSync(candidate)) return realpathSync(candidate);
 	}
@@ -92,6 +94,7 @@ beforeAll(() => {
 	copyApiDirectory("browser", join(stagedFacadeRoot, "dist/api/browser"));
 	copyApiDirectory("shared", join(stagedFacadeRoot, "dist/api/shared"));
 	copyApiDirectory("config", join(stagedFacadeRoot, "dist/api/config"));
+	copyApiDirectory("mobile", join(stagedFacadeRoot, "dist/api/mobile"));
 	copyApiDirectory("preload", join(stagedFacadeRoot, "dist/api/preload"));
 
 	const generatedPreload = join(

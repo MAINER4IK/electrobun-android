@@ -41,3 +41,10 @@ settings.local.json
 
 **/.zig-cache
 **/zig-out
+**/zig-out-android
+
+# Local Android lab artifacts
+build-aab-baseline.*
+build-debug-baseline.*
+package/*-baseline.log
+logs/

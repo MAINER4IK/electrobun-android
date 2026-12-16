@@ -100,6 +100,10 @@
             "link": "/electrobun/guides/cross-platform-development/"
           },
           {
+            "label": "Mobile (Android)",
+            "link": "/electrobun/guides/mobile/"
+          },
+          {
             "label": "Compatibility",
             "link": "/electrobun/guides/compatability/"
           },

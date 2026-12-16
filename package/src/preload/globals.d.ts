@@ -3,7 +3,7 @@
 
 declare global {
 	interface Window {
-		__electrobunPlatform: "linux" | "macos" | "windows";
+		__electrobunPlatform: "linux" | "macos" | "windows" | "android";
 		__electrobunWebviewId: number;
 		__electrobunWindowId: number;
 		__electrobunRpcSocketPort: number;

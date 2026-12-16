@@ -748,6 +748,7 @@ async function copyApiFiles() {
 	cpSync("src/shared", "dist/api/shared", { recursive: true, force: true });
 	cpSync("src/config", "dist/api/config", { recursive: true, force: true });
 	cpSync("src/preload", "dist/api/preload", { recursive: true, force: true });
+	cpSync("src/mobile", "dist/api/mobile", { recursive: true, force: true });
 
 	mkdirSync("dist/zig-sdk", { recursive: true });
 	cpSync("src/sdks/zig/electrobun.zig", "dist/zig-sdk/electrobun.zig", {

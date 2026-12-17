@@ -37,6 +37,30 @@ hutch run build:canary
 hutch run build:stable
 ```
 
+## Android artifacts
+
+`hutch electrobun build` produces desktop bundles, installers and update
+manifests. Android is built by the mobile CLI and produces an APK or an AAB
+instead:
+
+```bash
+# from the Electrobun repository root
+bun package/src/mobile/cli.ts android build --apk --root=.
+bun package/src/mobile/cli.ts android build --aab --mode=release --backend=gradle --root=.
+```
+
+- Artifacts go to `<project>/artifacts/android/`, not the desktop
+  `artifacts/` naming scheme.
+- `<project>/build/mobile` holds the generated Gradle project and web payload;
+  it is build output and is rewritten on every build.
+- Debug builds use a stable debug keystore; release signing uses
+  `build.android.signing` or `ELECTROBUN_ANDROID_*` variables.
+- Desktop update manifests, delta patches, installers and the updater do not
+  apply to Android. Distribute the AAB through Google Play or sideload the APK.
+
+See [Mobile (Android)](/electrobun/guides/mobile/) for backends, signing,
+validation and CI.
+
 ## macOS bundle layout and installer progress
 
 The options below require Hutch 0.31.0-canary.4 or later.
@@ -118,7 +142,7 @@ constructs URLs from this base and the channel/platform prefix.
 
 ## Host-Native Matrix
 
-Run the same build on all six targets. Both macOS architectures require macOS
+Run the same build on all six desktop targets. Both macOS architectures require macOS
 14 or later:
 
 | Runner | Stable installer prefix | Stable updater prefix |
@@ -325,6 +349,16 @@ Hutch emits a `.tar.gz` installer containing a self-extracting setup and a
 `.tar.zst` update archive. Optional Flatpak configuration emits a separate
 expanded payload and `flatpak-builder` manifest; Hutch does not run
 `flatpak-builder`.
+
+### Android
+
+Android packaging is handled by the mobile CLI rather than the desktop
+packaging pipeline: `--format=apk` uses the bundled toolchain
+(`aapt2`/`kotlinc`/`d8`/`zipalign`/`apksigner`) and `--format=aab` requires
+Gradle. The generated Gradle project, manifest, icons and web payload live under
+`build/mobile`; application configuration stays in `electrobun.config.ts`. Use
+`electrobun android clean` to remove generated output while keeping the Bun
+runtime cache and the stable debug keystore.
 
 ## Build Hooks
 

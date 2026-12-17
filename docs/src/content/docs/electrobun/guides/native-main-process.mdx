@@ -184,6 +184,16 @@ No network checks or application exits happen automatically.
   not arbitrary Odin versions. The pinned Apple Silicon compiler requires
   macOS 15 or later to run; applications still target macOS 14.
 
+## Android
+
+Android supports only the Bun main process. The mobile target bundles the app's
+`build.bun.entrypoint` into `assets/bun/main.js` and runs it on Bun's
+`arm64-v8a` runtime; Cottontail and the native main-process SDKs are not
+available there. The Android build also compiles `libElectrobunCore.so`, but
+only its installation-identity, Insights and error exports are reachable — the
+window, webview and transport calls go through the Kotlin host bridge. See
+[Mobile (Android)](/electrobun/guides/mobile/) for the full SDK surface.
+
 <Aside type="note">
 The TypeScript SDK has the broadest high-level API. Native SDKs mirror the
 underlying core contract and may require more explicit lifecycle and callback

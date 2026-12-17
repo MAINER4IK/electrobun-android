@@ -174,3 +174,10 @@ Set `HUTCH_RUNTIME=cottontail` to select it for Hutch's configuration, scripts,
 hooks, and helpers. The Cottontail shipped for
 `build.mainProcess: "cottontail"` remains the exact version declared by the
 selected Electrobun devkit.
+
+## Android
+
+The Android target always runs the app's main process on Bun; Cottontail is not
+packaged there and `build.android` has no Cottontail option. Keep shared
+business logic runtime-neutral if the same code also runs on Android, and see
+[Mobile (Android)](/electrobun/guides/mobile/#android-runtime-bun-main-process).

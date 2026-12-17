@@ -203,5 +203,7 @@ reference when migrating.
   tables lay out as flex rows; transforms are 2D.
 - **Dark mode** follows the `dark` option / `ui.setDark()`, not the system
   appearance automatically.
+- **Android is not supported:** Electrobun UI needs the desktop GPU window
+  stack; Android apps use the system WebView.
 - Electrobun UI runs in the privileged main process — use it for trusted app
   UI, not untrusted content (that is what webviews are for).

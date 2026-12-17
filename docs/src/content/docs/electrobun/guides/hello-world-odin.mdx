@@ -275,3 +275,10 @@ Windows is x64 only (Windows-on-ARM runs the x64 build under emulation).
 Next: [Native main process](/electrobun/guides/native-main-process/) for the
 runtime comparison and deeper build details, and the
 [main process APIs](/electrobun/apis/main/) reference.
+
+## Android
+
+Android runs a Bun main process only, so an Odin main process cannot be packaged
+into an APK. Share the view code with an Android build by adding a Bun
+entrypoint for `build.android.bun`; see
+[Mobile (Android)](/electrobun/guides/mobile/).

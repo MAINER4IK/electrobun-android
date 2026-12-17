@@ -264,6 +264,11 @@ Zig apps can build ARM64 or x64 artifacts for the host operating system with
 for the required Hutch version and target-aware `build.zig` configuration.
 Run and validate each artifact on its target architecture.
 
+Android does not run a Zig main process: the mobile target packages a Bun main
+process only. A Zig app can still share its view code with an Android build by
+adding a Bun entrypoint under `build.android.bun`. See
+[Mobile (Android)](/electrobun/guides/mobile/).
+
 Next: [Native main process](/electrobun/guides/native-main-process/) for the
 runtime comparison and deeper build details, and the
 [main process APIs](/electrobun/apis/main/) reference.

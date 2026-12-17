@@ -171,3 +171,16 @@ them, and a config that binds the two. From here, the natural next steps are
 talking between the two sides with RPC ([Main Process
 API](/electrobun/apis/main/)) and building real UI
 ([Creating UI](/electrobun/guides/creating-ui/)).
+
+## 6. Build for Android (optional)
+
+The same Bun main process and view can be packaged for Android arm64:
+
+```bash
+# from the Electrobun repository root
+bun package/src/mobile/cli.ts android build --apk --root=path/to/hello-electrobun
+```
+
+The APK lands in `path/to/hello-electrobun/artifacts/android/`. Device setup,
+signing and the SDK surface are covered in
+[Mobile (Android)](/electrobun/guides/mobile/).

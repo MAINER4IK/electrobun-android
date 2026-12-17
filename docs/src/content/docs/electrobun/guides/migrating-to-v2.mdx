@@ -345,3 +345,11 @@ npx electrobun build --env=stable
 
 Hutch builds for the current host. Verify startup, RPC, webviews, signing,
 installers, and updates on native runners for every platform you distribute.
+
+## Android
+
+The Android target does not participate in this desktop migration: mobile
+builds have no updater, installers or patches, and they are produced by the
+mobile CLI. Verify startup, RPC and webviews on a device with
+`electrobun android dev` instead of `npx electrobun dev`. See
+[Mobile (Android)](/electrobun/guides/mobile/).

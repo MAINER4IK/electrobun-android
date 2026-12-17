@@ -13,9 +13,16 @@ description: "Supported operating systems, architectures, runtimes, and webview 
 | Windows | arm64 | WebView2 | CEF |
 | Linux | x64 | WebKitGTK 4.1 | CEF |
 | Linux | arm64 | WebKitGTK 4.1 | CEF |
+| Android 7+ | arm64-v8a | System WebView (Chromium) | — |
 
 Windows ARM64 builds run natively. Existing x64 installations continue to run
 under emulation; install the ARM64 build explicitly to switch architectures.
+
+Android is built through the mobile target (`electrobun android build`), not
+Hutch's desktop build, and packages Bun's Android runtime. It supports one ABI,
+`arm64-v8a`, and only the system WebView; there is no bundled CEF or WGPU
+renderer. Cottontail and the native main-process SDKs (Zig, Rust, Go, Odin) are
+not available there. See [Mobile (Android)](/electrobun/guides/mobile/).
 
 Hutch builds for the current host operating system and defaults to its
 architecture. Zig, Bun, and devkit-pinned Cottontail apps can select ARM64 or
@@ -37,6 +44,10 @@ Bun is the default JavaScript main process. For existing applications, see the
 | Rust | Supported | Pinned Rust 1.99.1 toolchain |
 | Go | Supported | Pinned Go 1.26.10 toolchain |
 | Odin | Supported | Pinned pre-1.0 Odin dev-2026-07a toolchain |
+
+Android always runs the main process on Bun (`lib/arm64-v8a/libbun.so` inside the
+APK). The desktop native-main-process runtimes are not available on Android, and
+the mobile target has no Cottontail equivalent.
 
 Odin does not support the Windows ARM64 target. Cottontail on Windows ARM64
 supports JavaScriptCore's Baseline, DFG, and FTL JIT tiers and WebAssembly.
@@ -63,7 +74,8 @@ for package names.
 [Electrobun UI](/electrobun/guides/electrobun-ui/) is experimental and supports
 macOS, Windows, and Linux. Enable `bundleWGPU: true` in each target's build
 configuration to package the GPU renderer and UI engine. See the guide for
-supported input, accessibility, and rendering features on each platform.
+supported input, accessibility, and rendering features on each platform. Android
+has no GPU-window or WGPU support; use the system WebView for its UI.
 
 ## JavaScript compatibility
 

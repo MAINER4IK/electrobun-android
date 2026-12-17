@@ -293,3 +293,18 @@ dev-build traffic. Use a local service when developing ingestion behavior.
 For external-store builds, `release.updateAuthority: "external"` or `"none"`
 disables direct updates without disabling Insights. Those settings do not
 implement a store integration.
+
+## Android
+
+The Android target packages the same native core (`libElectrobunCore.so`) and
+supports Insights through it. `BuildConfig` reads the Insights app id from
+`ELECTROBUN_ANDROID_INSIGHTS_APP_ID` (falling back to
+`ELECTROBUN_ANDROID_APP_ID`) and the channel from `ELECTROBUN_ANDROID_CHANNEL`;
+collection can be forced with `ELECTROBUN_ANDROID_INSIGHTS_ENABLED`. The
+installation id is owned by the core.
+
+Because Android app sandboxes cannot create hard links (SELinux
+`untrusted_app`), the core's offline spool publishes files with
+`renameat2(RENAME_NOREPLACE)` instead of the desktop link-based atomic write.
+Consent and collection policy behave the same as on desktop. See
+[Mobile (Android)](/electrobun/guides/mobile/) for the supported SDK surface.

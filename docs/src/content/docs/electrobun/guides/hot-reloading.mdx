@@ -23,6 +23,7 @@ so their UI can reload independently from the main process.
 | Zig, Rust, Go, or Odin main process | `hutch electrobun dev --watch` | The native main process is rebuilt and the app is relaunched. State resets. |
 | Webview bundled by Hutch | `hutch electrobun dev --watch` | The view bundle is rebuilt and the app is relaunched. |
 | Webview served by Vite | `hutch run dev:hmr` in a Vite template | Vite applies HMR when the change is accepted, or reloads the page otherwise. The native app is not relaunched. |
+| Android view or main process | `electrobun android dev` | View modules hot-swap in the system WebView; the Bun main process restarts with the Activity preserved; config changes rebuild and reinstall the APK. |
 | Electrobun UI (`electrobun/main/ui`) | `hutch electrobun dev --watch` | The main process and its GPU-rendered UI restart together. |
 | Warren DOM renderer (`electrobun/browser/ui`) | Your webview bundler's development server | It can use the webview reload pipeline, but Electrobun does not currently provide Warren-specific state-preserving HMR. |
 
@@ -136,6 +137,23 @@ relaunches the app for those changes, but does not keep rebuilding the Vite UI.
 
 Production and canary builds never depend on the development server. They load
 the webview assets copied into the application bundle through `views://` URLs.
+
+## Android development loop
+
+Android has its own loop because the app runs on a device:
+
+```bash
+bun package/src/mobile/cli.ts android dev --root=path/to/app
+```
+
+The CLI resolves the `adb` device first, builds and installs a **debug** APK,
+launches the Activity, and tunnels a loopback server with `adb reverse`. View
+modules can hot-swap in the system WebView and CSS swaps in place; a change with
+no accepting module reloads the renderer. Main-process changes restart Bun while
+the Activity stays alive. Editing `electrobun.config.ts`, an icon or a native
+input rebuilds and reinstalls the APK. Release builds ignore the dev server
+entirely. Add `--no-watch` to build and install without watching, or
+`--no-logs` to skip logcat. See [Mobile (Android)](/electrobun/guides/mobile/#development-workflow-hot-reload).
 
 ## Electrobun UI and the DOM renderer
 

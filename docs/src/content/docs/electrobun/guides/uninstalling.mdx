@@ -125,3 +125,18 @@ application data under `Utils.paths.userData`, `Utils.paths.userCache`, or
 If your application writes data elsewhere, document its removal separately for
 your users. Support for additional declarative cleanup locations is deferred;
 it will be constrained to paths beneath Electrobun-managed app roots.
+
+## Android
+
+Android apps are removed by the operating system, not by Electrobun's uninstall
+prompt:
+
+```bash
+adb uninstall com.example.myapp
+```
+
+The user can also uninstall from Settings → Apps. `adb shell pm clear
+com.example.myapp` clears the app's data without uninstalling it. The generated
+host uses the standard per-app sandbox, so package data, cache and logs are
+removed with the app; `build/mobile` on the development machine is separate
+build output.

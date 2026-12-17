@@ -152,3 +152,14 @@ clean checkouts can run the configured `install` task with
 `hutch run install`, which delegates `bun install --frozen-lockfile`. Hutch
 builds and launches the app, then rebuilds it when watched source files change.
 Press Ctrl+C to stop it.
+
+## 6. Build for Android (optional)
+
+Bun apps can target Android arm64 from the same sources:
+
+```bash
+bun package/src/mobile/cli.ts android build --apk --root=path/to/hello-world-bun
+```
+
+See [Mobile (Android)](/electrobun/guides/mobile/) for the SDK/NDK/Zig and Bun
+Android runtime requirements.

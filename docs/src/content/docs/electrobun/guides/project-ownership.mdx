@@ -25,6 +25,7 @@ describes the application and build that Hutch produces.
 | Views, copied assets, signing, updates, and distribution | `electrobun.config.ts` |
 | JavaScript dependency graph and lockfile | Hutch (`hutch.lock`) by default, or the explicitly selected external manager |
 | Rust and Go dependencies | Cargo and Go modules |
+| Android project generation and artifacts | Mobile CLI (`package/src/mobile`): `build/mobile` is generated output, `artifacts/android` holds APK/AAB files |
 | Electrobun runtime and language SDKs | Core assets on the selected Electrobun GitHub Release, installed and projected by Hutch |
 
 A minimal project makes the boundary visible:
@@ -159,6 +160,26 @@ export default {
 The helper reads the selected devkit's export map, creates exact aliases for
 every `electrobun/*` entry, and rejects targets outside the projected `api`
 tree. `node_modules` remains outside the SDK path.
+
+## Android build ownership
+
+The mobile target adds generated output without changing this split:
+
+- `electrobun.config.ts` → `build.android` is the only Android source of truth:
+  package id, SDK levels, icon, permissions, orientation, backend, format and
+  signing.
+- `build/mobile/android` (the Gradle project) and `build/mobile/web` (the bundled
+  payload) are build output. `android init`/`generate` rewrite them and
+  `android clean` deletes them; keep customizations in `src/` and the config.
+- `artifacts/android` receives the APK/AAB. `build/mobile/debug.keystore` is the
+  stable debug key that lets `adb install -r` update an installed debug app.
+- The Bun main process and views come from the same `build.bun`,
+  `build.views` and `build.copy` entries used on desktop; there is no separate
+  Android frontend pipeline.
+
+The generated `electrobun-mobile.json` records the package id, version code, ABI
+list, Bun entrypoint, and the native core's hash, target and exports so a build
+can be audited. See [Mobile (Android)](/electrobun/guides/mobile/#generated-project-ownership).
 
 ## Default path and compatibility edge
 

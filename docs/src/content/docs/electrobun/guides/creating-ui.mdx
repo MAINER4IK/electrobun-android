@@ -118,6 +118,20 @@ electrobun-webview {
 The webview tag must have stable non-zero dimensions. CSS is preferable to
 the obsolete HTML `width` and `height` attributes.
 
+## Android and touch layout
+
+Android builds reuse the same views, HTML and CSS, but the generated host owns a
+single system WebView for the whole app: the page is the app, and embedded
+`<electrobun-webview>` tags (which need desktop native composition) are not
+available there. A browser shell like this one therefore targets desktop; for
+Android, design the document itself as the interface.
+
+Keep the `viewport` meta tag, make targets at least 44 px, avoid hover-only
+affordances, and expect the soft keyboard and system bars to resize or inset the
+webview. The host opts into edge-to-edge and insets the page with the status bar,
+navigation and display cutout, so do not add your own safe-area padding. See
+[Mobile (Android)](/electrobun/guides/mobile/#how-views-are-packaged).
+
 ## Build Configuration
 
 Two new things appear in the config compared to Hello World: a `views` entry,

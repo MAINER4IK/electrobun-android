@@ -312,3 +312,10 @@ Xcode Command Line Tools.
 For the full picture of native main processes, see
 [Native main process](/electrobun/guides/native-main-process/) and the
 [main process APIs](/electrobun/apis/main/).
+
+## Android
+
+Android runs a Bun main process only, so a Rust main process cannot be packaged
+into an APK. Share the view code with an Android build by adding a Bun
+entrypoint for `build.android.bun`; see
+[Mobile (Android)](/electrobun/guides/mobile/).

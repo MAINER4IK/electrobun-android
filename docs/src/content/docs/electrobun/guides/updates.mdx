@@ -345,3 +345,11 @@ must update automatically.
 See [Updater](/electrobun/apis/updater/) for the application-side API and
 [Bundling and Distribution](/electrobun/guides/bundling-and-distribution/) for
 the complete artifact names.
+
+## Android
+
+The updater is desktop-only. Android builds leave it disabled: no `update.json`,
+delta patches or installers are produced, and the updater APIs are absent from
+the mobile SDK surface. Ship updates through Google Play or sideload a new APK,
+bumping `app.version` (and `build.android.versionCode`) before rebuilding with
+the mobile CLI. Managed Deploys upload desktop artifacts only.

@@ -167,6 +167,20 @@ Hutch defaults to the host operating system and architecture. See
 for supported same-OS `--arch` builds and the runtime test matrix for a complete
 cross-platform release.
 
+Android is a separate target: it is built from an Electrobun checkout rather
+than by `hutch electrobun build`, and the published npm package does not include
+it. Point the mobile CLI at the same project:
+
+```bash
+# from the Electrobun repository root
+bun package/src/mobile/cli.ts android build --apk --root=path/to/my-app
+bun package/src/mobile/cli.ts android dev   --root=path/to/my-app
+```
+
+The APK lands in `my-app/artifacts/android/`. See
+[Mobile (Android)](/electrobun/guides/mobile/) for requirements, signing and the
+Android SDK surface.
+
 ## Next steps
 
 - [Hello World](/electrobun/guides/hello-world/) builds the smallest app from

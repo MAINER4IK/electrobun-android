@@ -333,3 +333,9 @@ separately; this setting does not add store submission or distribution support.
 
 For existing direct-update installations, see
 [Move an existing app to Managed Deploys](/electrobun/guides/migrate-to-managed-deploys/).
+
+Android is not part of Managed Deploys: `hutch electrobun upload` discovers
+desktop artifacts, while the mobile CLI writes APK/AAB files to
+`artifacts/android` inside the project. Distribute Android builds through Google
+Play or your own hosting; Insights still works. See
+[Mobile (Android)](/electrobun/guides/mobile/).

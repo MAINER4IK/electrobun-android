@@ -149,3 +149,16 @@ the appropriate target and locate completed artifacts. Use `postBuild` for
 payload changes and `postWrap` for wrapper changes that must happen before
 signing. See [Build Hooks](/electrobun/apis/cli/build-configuration/#build-hooks)
 and [Bundling & Distribution](/electrobun/guides/bundling-and-distribution/).
+
+## Android
+
+Android has one system WebView and no embedded `<electrobun-webview>` elements,
+so this host-shell pattern is desktop-only. A remote page can still be the
+single WebView's document; release builds require HTTPS (cleartext is allowed
+only for loopback development, see
+[Mobile (Android)](/electrobun/guides/mobile/#development-workflow-hot-reload)).
+Build with the mobile CLI:
+
+```bash
+bun package/src/mobile/cli.ts android build --apk --root=path/to/app
+```

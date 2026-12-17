@@ -125,6 +125,23 @@ hutch electrobun build --env=stable
 
 Hutch's Electrobun build environments are `dev`, `canary`, and `stable`.
 
+## Android builds
+
+`hutch electrobun build` produces desktop artifacts. Android builds run through
+the mobile CLI from an Electrobun checkout and are not part of Hutch's task list:
+
+```bash
+# from the Electrobun repository root
+bun package/src/mobile/cli.ts android build --apk --root=path/to/app
+bun package/src/mobile/cli.ts android run   --root=path/to/app --device=<serial>
+bun package/src/mobile/cli.ts android dev   --root=path/to/app
+```
+
+The Android pipeline has its own unit tests; include `hutch test:mobile` (or
+`hutch test:unit`, which now covers `src/mobile`) in CI. See
+[Mobile (Android)](/electrobun/guides/mobile/) for requirements, signing, and
+backends.
+
 For [Managed Deploys](/electrobun/guides/managed-deploys/), run
 `hutch electrobun upload` after building on each runner, then run
 `hutch electrobun publish --app=<app-id> --release=<channel-version>` after all

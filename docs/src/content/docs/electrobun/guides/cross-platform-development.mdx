@@ -1,13 +1,15 @@
 ---
 title: "Cross-Platform Development"
-description: "Build and test Electrobun applications on macOS, Windows, and Linux."
+description: "Build and test Electrobun applications on macOS, Windows, Linux, and Android."
 ---
 
 Electrobun applications share configuration and application source across
 platforms. Hutch builds for the host operating system and defaults to its
 architecture. Supported cross-architecture builds can produce both ARM64 and
 x64 artifacts on one machine per operating system; test the resulting apps on
-their target architectures.
+their target architectures. The same `electrobun.config.ts` can also produce an
+Android APK or AAB — see [Android Target](#android-target) and the
+[Mobile (Android)](/electrobun/guides/mobile/) guide.
 
 ## Supported Release Targets
 
@@ -16,12 +18,34 @@ their target architectures.
 | macOS 14+ | x64 (Intel) and ARM64 (Apple Silicon) | WKWebView |
 | Windows | x64 and ARM64 | WebView2 |
 | Linux | x64 and ARM64 | GTK WebKit 4.1 |
+| Android 7+ (API 24) | arm64-v8a | System WebView (Chromium) |
 
 Windows ARM64 builds use a native ARM64 Zig `0.17.0` host compiler and produce
 native ARM64 applications. Test both WebView2 and CEF on ARM64 hardware.
 Existing x64 applications remain emulated until the ARM64 build is explicitly installed.
 macOS releases include separate Intel x64 and Apple Silicon ARM64 artifacts,
 both targeting macOS 14 or later. Test each on its native architecture.
+
+## Android Target
+
+Android builds are produced by the mobile CLI rather than
+`hutch electrobun build`. They reuse the project's `build.views`,
+`build.copy` and Bun entrypoint, run the main process on the device, and load
+the frontend in the system WebView:
+
+```bash
+# from the Electrobun repository root
+bun package/src/mobile/cli.ts android build --apk --root=path/to/app
+bun package/src/mobile/cli.ts android dev   --root=path/to/app
+```
+
+Android is **arm64-v8a only** (`minSdk 24`, `targetSdk 36` by default) and
+packages the Bun Android runtime plus the native core. It needs the Android
+SDK/NDK, JDK 17, Kotlin, Zig 0.17+ and Bun's `bun-linux-aarch64-android`
+runtime. Desktop-only surfaces (trays, menus, window geometry, GPU windows, the
+updater) are absent; see the
+[Mobile (Android)](/electrobun/guides/mobile/) guide for the full matrix.
+Cross-architecture `--arch` builds do not apply to Android.
 
 On each runner, install Hutch and execute the same stable-release command:
 
@@ -98,12 +122,12 @@ hutch electrobun dev --watch
 Signing still uses the platform's native tools. For example, an Apple Silicon
 Mac can sign and notarize its Intel artifact, but validation of that artifact
 still belongs on an Intel Mac. Cross compilation reduces the build matrix; it
-does not replace the six-target runtime test matrix.
+does not replace the seven-target runtime test matrix.
 
 ## Platform Configuration
 
-Use the `mac`, `win`, and `linux` objects for differences that belong in the
-package rather than branching application code:
+Use the `mac`, `win`, `linux`, and `android` objects for differences that belong
+in the package rather than branching application code:
 
 ```typescript
 import type { ElectrobunConfig } from "electrobun";
@@ -126,9 +150,19 @@ export default {
     linux: {
       icon: "assets/icon.png",
     },
+    android: {
+      minSdk: 24,
+      targetSdk: 36,
+      orientation: "portrait",
+      icon: "assets/icon.png",
+      permissions: ["camera", "vibrate"],
+    },
   },
 } satisfies ElectrobunConfig;
 ```
+
+`build.android` is optional: a project without it keeps building for desktop
+only, and the Android defaults derive the package id from `app.identifier`.
 
 Runtime branches should use standard platform detection only when behavior
 cannot be expressed as build configuration:
@@ -139,13 +173,24 @@ const platform = process.platform;
 if (platform === "darwin") console.log("macOS");
 else if (platform === "win32") console.log("Windows");
 else if (platform === "linux") console.log("Linux");
+else if (platform === "android") console.log("Android");
 ```
+
+`shared/platform.ts` also exports `IS_ANDROID`, which is true on Android and when
+`ELECTROBUN_HOST_BRIDGE=1` is set by the mobile host.
 
 ## Renderer Differences
 
 System webviews are different browser engines and versions. Test layout,
 media permissions, keyboard handling, downloads, context menus, and any API
-that is sensitive to browser-engine behavior on all three platforms.
+that is sensitive to browser-engine behavior on all four platforms.
+
+Android always uses the system WebView (Chromium), so there is no CEF or WGPU
+choice. Test touch targets, the soft keyboard and IME, the back gesture,
+rotation and split screen, and the edge-to-edge insets the generated host
+applies. Desktop window APIs (position, size, always-on-top, menus, trays) return
+`false` or predictable errors there; see
+[Mobile (Android)](/electrobun/guides/mobile/#android-platform-api-sdk-surface).
 
 Bundle CEF when the application needs a pinned Chromium engine or advanced
 native overlay behavior. macOS and Windows can mix CEF and native views when
@@ -195,9 +240,10 @@ inherit standard output and error.
 
 ## Test Matrix
 
-Automated tests should cover all six targets: macOS, Windows, and Linux on
-x64 and ARM64. Interactive tests that exercise renderer output need a display
-session and should cover system
+Automated tests should cover all seven targets: macOS, Windows, and Linux on
+x64 and ARM64, plus Android arm64-v8a on a physical device or emulator.
+Interactive tests that exercise renderer output need a display session and
+should cover system
 webviews everywhere plus CEF where the application enables it. Native
 main-process SDKs share the Electrobun core, but each wrapper should retain a
 smoke test for initialization, RPC, event dispatch, and shutdown.

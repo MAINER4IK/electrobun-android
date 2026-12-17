@@ -69,6 +69,12 @@ When configured, code signing and notarization are part of the release build,
 not a separate chore. Host the artifacts on any static storage — R2, S3, GitHub Releases —
 and the built-in updater takes it from there.
 
+The same project can target Android: the mobile CLI packages the existing
+`build.views`, `build.copy` and Bun entrypoint into a generated Kotlin host,
+runs the main process on Bun for `arm64-v8a`, and emits an APK or AAB. Android
+has no desktop updater — distribute through Google Play or sideload. See
+[Mobile (Android)](/electrobun/guides/mobile/).
+
 ## Start building
 
 Install Hutch and pick a template:

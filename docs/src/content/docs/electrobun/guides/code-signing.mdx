@@ -472,3 +472,36 @@ Azure trust used for tag releases. This changes authentication only; the smoke
 app retains Kitchen's usual application identity and update feed. See
 [Microsoft's federation setup](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-create-trust)
 for the supported trust configuration.
+
+## Android Signing
+
+Android signing is independent of macOS notarization and Windows Authenticode.
+It is handled by the mobile CLI:
+
+- **Debug builds** are signed with a stable debug keystore at
+  `build/mobile/debug.keystore`. Keep it: deleting it makes the next APK
+  un-installable over the existing debug app.
+- **Release builds** use `build.android.signing` in `electrobun.config.ts`:
+
+  ```typescript docs=fragment
+  build: {
+    android: {
+      signing: {
+        keystore: "release.keystore",
+        storePassword: "…",
+        keyAlias: "release",
+      },
+    },
+  },
+  ```
+
+  Every value can come from the environment instead, which is what CI should
+  use: `ELECTROBUN_ANDROID_KEYSTORE`, `ELECTROBUN_ANDROID_STORE_PASSWORD`,
+  `ELECTROBUN_ANDROID_KEY_ALIAS` and `ELECTROBUN_ANDROID_KEY_PASSWORD`.
+  Environment values win over the config; passwords reach `apksigner`/Gradle
+  through the child environment and never through the command line.
+- An AAB can be left unsigned for Play App Signing; an unsigned APK builds and
+  passes structural validation but cannot be installed until it is signed.
+
+See [Mobile (Android)](/electrobun/guides/mobile/#signing) for the full
+configuration and CI behavior.

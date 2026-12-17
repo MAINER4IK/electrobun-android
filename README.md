@@ -17,6 +17,7 @@ frontend in the system WebView and runs the app's main process on Bun for
 [**Get started**](#get-started) ·
 [**Android build**](#android) ·
 [**Docs in this repo**](#documentation) ·
+[**Installers**](https://mainer4ik.github.io/electrobun-android/) ·
 [**Upstream**](https://github.com/blackboardsh/electrobun)
 
 ## Get started
@@ -27,14 +28,17 @@ contain the Android target.
 **1. Install Hutch** (the native build/workspace CLI) on macOS or Linux:
 
 ```sh
-curl -fsSL https://hutch.blackboard.sh/hutch/install.sh | sh
+curl -fsSL https://mainer4ik.github.io/electrobun-android/install.sh | sh
 ```
 
 Or on Windows PowerShell:
 
 ```powershell
-& ([scriptblock]::Create((irm https://hutch.blackboard.sh/hutch/install.ps1)))
+& ([scriptblock]::Create((irm https://mainer4ik.github.io/electrobun-android/install.ps1)))
 ```
+
+This fork's installers are mirrored on GitHub Pages (see `site/`); they fetch the
+signed Hutch release artifacts from `hutch.blackboard.sh`.
 
 Restart your terminal if `hutch` is not found.
 

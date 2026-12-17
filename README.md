@@ -16,8 +16,8 @@ frontend in the system WebView and runs the app's main process on Bun for
 
 [**Get started**](#get-started) ·
 [**Android build**](#android) ·
-[**Docs in this repo**](#documentation) ·
-[**Installers**](https://mainer4ik.github.io/electrobun-android/) ·
+[**Hosted docs**](https://mainer4ik.github.io/electrobun-android/electrobun/) ·
+[**Installers**](https://mainer4ik.github.io/electrobun-android/installers/) ·
 [**Upstream**](https://github.com/blackboardsh/electrobun)
 
 ## Get started
@@ -117,14 +117,17 @@ on GitHub yet.
 
 ## Documentation
 
-Docs live in this repository under
+The docs are built from this repository and published to GitHub Pages:
+[**mainer4ik.github.io/electrobun-android/electrobun/**](https://mainer4ik.github.io/electrobun-android/electrobun/).
+
+Sources live under
 [`docs/src/content/docs/electrobun`](https://github.com/MAINER4IK/electrobun-android/tree/main/docs/src/content/docs/electrobun):
 
-- [Quick start](https://github.com/MAINER4IK/electrobun-android/blob/main/docs/src/content/docs/electrobun/guides/quick-start.mdx)
-- [Mobile (Android)](https://github.com/MAINER4IK/electrobun-android/blob/main/docs/src/content/docs/electrobun/guides/mobile.mdx)
-- [Hutch](https://github.com/MAINER4IK/electrobun-android/blob/main/docs/src/content/docs/electrobun/guides/hutch.mdx)
-- [Cross-platform development](https://github.com/MAINER4IK/electrobun-android/blob/main/docs/src/content/docs/electrobun/guides/cross-platform-development.mdx)
-- [API reference](https://github.com/MAINER4IK/electrobun-android/tree/main/docs/src/content/docs/electrobun/apis)
+- [Quick start](https://mainer4ik.github.io/electrobun-android/electrobun/guides/quick-start/)
+- [Mobile (Android)](https://mainer4ik.github.io/electrobun-android/electrobun/guides/mobile/)
+- [Hutch](https://mainer4ik.github.io/electrobun-android/electrobun/guides/hutch/)
+- [Cross-platform development](https://mainer4ik.github.io/electrobun-android/electrobun/guides/cross-platform-development/)
+- [API reference](https://mainer4ik.github.io/electrobun-android/electrobun/apis/)
 
 ## Tests
 

@@ -8,17 +8,19 @@ const sidebar = JSON.parse(
 );
 
 export default defineConfig({
-  site: "https://docs.electrobun.dev",
+  // Served from the fork's GitHub Pages project site.
+  site: "https://mainer4ik.github.io",
+  base: "/electrobun-android",
   integrations: [
     starlight({
       title: "Electrobun Docs",
       description:
-        "Build ultra fast, tiny, cross-platform desktop apps with TypeScript.",
+        "Build ultra fast, tiny, cross-platform desktop apps with TypeScript and Android APKs from the same project.",
       social: [
         {
           icon: "github",
           label: "GitHub",
-          href: "https://github.com/blackboardsh/electrobun",
+          href: "https://github.com/MAINER4IK/electrobun-android",
         },
         {
           icon: "discord",

@@ -1,14 +1,19 @@
 name: Pages
 
-# Publishes the static site in `site/` (installer mirrors and the landing page)
-# to GitHub Pages at https://mainer4ik.github.io/electrobun-android/.
-# It has no build step and no external dependencies.
+# Builds the Astro/Starlight docs in `docs/` and the installer mirrors in
+# `site/`, then publishes them together to GitHub Pages:
+#   /electrobun/...   docs
+#   /install.sh       Hutch installer (macOS/Linux)
+#   /install.ps1      Hutch installer (Windows)
+#   /installers/      installer landing page
 
 on:
   push:
     branches: [main]
     paths:
+      - "docs/**"
       - "site/**"
+      - "scripts/rewrite-pages-links.mjs"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -29,9 +34,32 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+
+      - name: Build docs
+        working-directory: docs
+        run: |
+          npm ci
+          npx astro build
+
+      - name: Assemble the Pages site
+        run: |
+          rm -rf _site
+          cp -r docs/dist _site
+          cp site/install.sh _site/install.sh
+          cp site/install.ps1 _site/install.ps1
+          mkdir -p _site/installers
+          cp site/index.html _site/installers/index.html
+          node scripts/rewrite-pages-links.mjs _site /electrobun-android
+
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: _site
+
       - id: deployment
         uses: actions/deploy-pages@v4

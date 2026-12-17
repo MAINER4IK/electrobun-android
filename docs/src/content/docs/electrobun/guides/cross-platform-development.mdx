@@ -187,9 +187,9 @@ that is sensitive to browser-engine behavior on all four platforms.
 
 Android always uses the system WebView (Chromium), so there is no CEF or WGPU
 choice. Test touch targets, the soft keyboard and IME, the back gesture,
-rotation and split screen, and the edge-to-edge insets the generated host
-applies. Desktop window APIs (position, size, always-on-top, menus, trays) return
-`false` or predictable errors there; see
+rotation and split screen, and the safe-area padding your page applies for
+edge-to-edge system bars and cutouts. Desktop window APIs (position, size,
+always-on-top, menus, trays) return `false` or predictable errors there; see
 [Mobile (Android)](/electrobun/guides/mobile/#android-platform-api-sdk-surface).
 
 Bundle CEF when the application needs a pinned Chromium engine or advanced

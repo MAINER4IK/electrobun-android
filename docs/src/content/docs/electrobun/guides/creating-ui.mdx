@@ -127,9 +127,10 @@ available there. A browser shell like this one therefore targets desktop; for
 Android, design the document itself as the interface.
 
 Keep the `viewport` meta tag, make targets at least 44 px, avoid hover-only
-affordances, and expect the soft keyboard and system bars to resize or inset the
-webview. The host opts into edge-to-edge and insets the page with the status bar,
-navigation and display cutout, so do not add your own safe-area padding. See
+affordances, and expect the soft keyboard and system bars to overlap or resize
+the page. The host draws the WebView edge to edge behind the status bar,
+navigation bar and display cutout without adding gutters, so add your own
+safe-area padding where needed. See
 [Mobile (Android)](/electrobun/guides/mobile/#how-views-are-packaged).
 
 ## Build Configuration

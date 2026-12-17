@@ -369,8 +369,8 @@ function renderStyles(): string {
 <resources>
     <style name="AppTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
         <item name="android:windowBackground">#101016</item>
-        <item name="android:statusBarColor">#101016</item>
-        <item name="android:navigationBarColor">#101016</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 </resources>
 `;
@@ -1668,8 +1668,7 @@ class ElectrobunActivity : Activity() {
         super.onCreate(savedInstanceState)
         runtimeLifecycle = ElectrobunRuntimeLifecycle(this, ::handleBunFrame)
         pendingViewRestore = savedInstanceState?.getBundle("electrobun.view")
-        window.statusBarColor = 0xFF101016.toInt()
-        window.navigationBarColor = 0xFF101016.toInt()
+        applyEdgeToEdge()
 
         webView = WebView(this)
         configureWebView()
@@ -1680,8 +1679,6 @@ class ElectrobunActivity : Activity() {
         plugins = ElectrobunPlugins(this)
         plugins.create(savedInstanceState, webView)
 
-        // The webview does not clip its rendered page to its own padding, so the
-        // system bar insets go on a plain container instead.
         container = FrameLayout(this)
         container.addView(
             webView,
@@ -1691,7 +1688,6 @@ class ElectrobunActivity : Activity() {
             ),
         )
         setContentView(container)
-        applySystemBarInsets()
         container.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
                 host?.onViewportChanged()
@@ -2087,17 +2083,37 @@ class ElectrobunActivity : Activity() {
     }
 
     /**
-     * Android 15+ draws apps edge to edge for targetSdk 35, so the webview has
-     * to keep its content clear of the status bar, cutout and gesture bar.
+     * The WebView fills the whole window edge to edge, including behind the
+     * status bar, navigation bar and display cutout. The host does not add
+     * padding for system UI; pages control their own safe-area spacing. This
+     * avoids side gutters in landscape when the cutout or navigation bar is
+     * on a short edge.
      */
-    private fun applySystemBarInsets() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        container.setOnApplyWindowInsetsListener { view, insets ->
-            val bars = insets.getInsets(
-                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+    @Suppress("DEPRECATION")
+    private fun applyEdgeToEdge() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+        } else {
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
             )
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val params = window.attributes
+            params.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            window.attributes = params
+        }
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
         }
     }
 

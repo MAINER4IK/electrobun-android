@@ -398,6 +398,11 @@ describe("generateAndroidProject", () => {
 		expect(activity).toContain("host?.allowNavigation(");
 		expect(activity).toContain("override fun onReceivedHttpError");
 		expect(activity).toContain("effectivePort(url) == effectivePort(target)");
+		expect(activity).toContain("applyEdgeToEdge()");
+		expect(activity).toContain("window.setDecorFitsSystemWindows(false)");
+		expect(activity).toContain("LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS");
+		expect(activity).not.toContain("applySystemBarInsets");
+		expect(activity).not.toContain("view.setPadding(bars.left");
 
 		const bridgePath = join(
 			project.projectDir,

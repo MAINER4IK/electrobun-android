@@ -553,10 +553,11 @@ Android serves the payload from `https://appassets.local/` through
 paths behave like a normal site. `views://` URLs map to the same payload. The
 host therefore needs no `file://` access and no network server.
 
-The generated Android host opts into edge-to-edge layouts (mandatory from
-targetSdk 35, and enforced for targetSdk 36 on Android 16) and insets the
-webview with the system bars and display cutout, so pages never render under
-the status bar or the gesture bar.
+The generated Android host renders the WebView edge to edge: it fills the
+window behind the status bar, navigation bar and display cutout, with
+transparent system bars and no host-applied side or bottom gutters. Pages own
+their safe-area spacing through CSS (for example `viewport-fit=cover` and
+`env(safe-area-inset-*)`) when they need to keep controls clear of system UI.
 
 ## JavaScript bridge
 

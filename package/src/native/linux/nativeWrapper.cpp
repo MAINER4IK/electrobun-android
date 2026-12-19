@@ -4,6 +4,7 @@
 #include <webkit2/webkit2.h>
 #include <libsoup/soup.h>
 #include <jsc/jsc.h>
+#include "notifications.h"
 #ifndef NO_APPINDICATOR
 #include <libayatana-appindicator/app-indicator.h>
 #endif
@@ -42,6 +43,7 @@
 #include "ui_focus.h"
 #include "bridge_auth.h"
 #include "webkit_partition_context.h"
+#include "webkit_mask.h"
 #include <gio/gio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -394,11 +396,6 @@ void applyApplicationMenuToX11Window(X11Window* x11win);
 
 // Use parseMenuJson from shared/json_menu_parser.h
 using electrobun::parseMenuJson;
-
-// Mask rectangle structure for X11 regions
-struct MaskRect {
-    double x, y, width, height;
-};
 
 // Parse maskJSON string into rectangles
 std::vector<MaskRect> parseMaskJson(const std::string& jsonStr) {
@@ -2842,6 +2839,7 @@ public:
     // Pure virtual methods that must be implemented by derived classes
     virtual void loadURL(const char* urlString) = 0;
     virtual void loadHTML(const char* htmlString) = 0;
+    virtual void focusPage() {}
     virtual void goBack() = 0;
     virtual void goForward() = 0;
     virtual void reload() = 0;
@@ -2882,7 +2880,9 @@ public:
 
     void storePendingResize(const LogicalRect& frame, const char* masksJson) {
         std::lock_guard<std::mutex> lock(pendingResizeMutex);
-        pendingResizeFrame = frame;
+        // A mask-only update must not overwrite a queued frame change.
+        if (!hasPendingResize || frame.width != -1 || frame.height != -1)
+            pendingResizeFrame = frame;
         pendingResizeMasks = masksJson ? masksJson : "";
         hasPendingResize = true;
         pendingResizeGeneration++;
@@ -2914,7 +2914,13 @@ static void drainPendingResizes() {
         LogicalRect frame = {};
         std::string masks;
         if (view->consumePendingResize(frame, masks)) {
-            view->resizeLogical(frame, masks.c_str());
+            if (frame.width == -1 && frame.height == -1) {
+                view->maskJSON = masks;
+                if (masks.empty() || masks == "[]") view->removeMasks();
+                else view->applyVisualMask();
+            } else {
+                view->resizeLogical(frame, masks.c_str());
+            }
         }
     }
 }
@@ -3355,6 +3361,10 @@ public:
         }
     }
     
+    void focusPage() override {
+        if (webview && gtk_widget_is_visible(webview)) gtk_widget_grab_focus(webview);
+    }
+
     void goBack() override {
         if (webview) {
             webkit_web_view_go_back(WEBKIT_WEB_VIEW(webview));
@@ -3386,7 +3396,11 @@ public:
         if (webview) {
             // Non-null means still alive (weak pointer). Stop tracking it and
             // hold a reference until the deferred destroy below.
-            GtkWidget* widget_to_destroy = webview;
+            // Remove the entire positioned layer. Leaving the GtkFixed alive
+            // also leaves its native shape intercepting input above siblings.
+            auto* wrapper = static_cast<GtkWidget*>(g_object_get_data(G_OBJECT(webview), "wrapper"));
+            GtkWidget* widget_to_destroy = wrapper && wrapper == gtk_widget_get_parent(webview)
+                ? wrapper : webview;
             g_object_remove_weak_pointer(G_OBJECT(webview), reinterpret_cast<gpointer*>(&webview));
             webview = nullptr;  // Clear our reference immediately
             
@@ -3521,29 +3535,18 @@ public:
             visualBounds = frame;
         }
         maskJSON = masksJson ? masksJson : "";
-        
-        // Store maskJSON for potential future use, but masking is not implemented for WebKit
-        // See applyVisualMask() method for technical details on why WebKit masking isn't feasible
+        applyVisualMask();
     }
-    
+
     void applyVisualMask() override {
-        // NOTE: WebKit masking is not implemented due to architectural limitations.
-        // WebKit webviews in GTK have their own complex rendering and event handling
-        // pipeline that doesn't support the "hole cutting" pattern used by CEF.
-        // 
-        // WebKit alternatives that were tried:
-        // 1. X11 XShape masking - Conflicts with GTK rendering, causes visual artifacts
-        // 2. GTK input shape masking - WebKit's internal event handling bypasses GTK input shapes
-        // 3. CSS clipping - Would affect visual rendering, not just mouse events
-        // 
-        // Recommendation: Use CEF for webviews that require maskJSON functionality
-        // on Linux, as CEF provides direct window management that supports masking.
+        if (webview) WebKitMask::update(webview, parseMaskJson(maskJSON), isMousePassthroughEnabled);
     }
-    
+
     void removeMasks() override {
-        // NOTE: WebKit masking is not implemented - see applyVisualMask() for details
+        maskJSON.clear();
+        applyVisualMask();
     }
-    
+
     void toggleMirrorMode(bool enable) override {
         if (mirrorModeEnabled == enable) {
             return;
@@ -3575,25 +3578,10 @@ public:
     }
     
     void setPassthrough(bool enable) override {
-        AbstractView::setPassthrough(enable); // Set the flag
-        
-        if (webview) {
-            // For GTK WebKit, we use input shape to make it pass through mouse events
-            GdkWindow* window = gtk_widget_get_window(webview);
-            if (window) {
-                if (enable) {
-                    // Make the webview pass through mouse events
-                    cairo_region_t* region = cairo_region_create();
-                    gdk_window_input_shape_combine_region(window, region, 0, 0);
-                    cairo_region_destroy(region);
-                } else {
-                    // Reset to receive mouse events normally
-                    gdk_window_input_shape_combine_region(window, NULL, 0, 0);
-                }
-            }
-        }
+        AbstractView::setPassthrough(enable);
+        applyVisualMask();
     }
-    
+
     // Static callback functions
 
     static void onConsoleMessage(WebKitUserContentManager* manager, WebKitJavascriptResult* js_result, gpointer user_data) {
@@ -6248,19 +6236,15 @@ GtkWidget* createMenuFromParsedItems(const std::vector<MenuJsonValue>& items, Zi
             gtk_widget_set_sensitive(menuItem, item.enabled);
             
             // Create menu item data for callback
-            auto itemData = std::make_shared<MenuItemData>();
-            itemData->menuId = trayId;
-            itemData->action = !item.action.empty() ? item.action : 
-                              (!item.role.empty() ? item.role : "");
-            itemData->type = item.type;
-            itemData->clickHandler = clickHandler;
-            
-            uint32_t currentMenuId = g_nextMenuId++;
-            g_menuItems[currentMenuId] = itemData;
-            
-            // Connect click handler
-            g_signal_connect(menuItem, "activate", G_CALLBACK(onMenuItemActivate), itemData.get());
-            
+            // Popup menus are transient. Scope callback data to each signal
+            // connection so dismissing a popup also releases all of its actions.
+            auto* itemData = new MenuItemData{
+                trayId, item.action.empty() ? item.role : item.action, item.type, clickHandler
+            };
+            g_signal_connect_data(menuItem, "activate", G_CALLBACK(onMenuItemActivate), itemData,
+                [](gpointer data, GClosure*) { delete static_cast<MenuItemData*>(data); },
+                GConnectFlags(0));
+
             // Handle submenu
             if (!item.submenu.empty()) {
                 GtkWidget* submenu = createMenuFromParsedItems(item.submenu, clickHandler, trayId);
@@ -7082,7 +7066,8 @@ void resizeAutoSizingWebviewsInWindow(uint32_t windowId, int width, int height) 
             
             // For auto-resize, typically want to fill the entire window starting from (0,0)
             GdkRectangle frame = { 0, 0, width, height };
-            webview->resize(frame, "");
+            const std::string masks = webview->maskJSON;
+            webview->resize(frame, masks.c_str());
         }
     }
 }
@@ -8590,7 +8575,9 @@ static void uiScheduleFrame(WGPUViewImpl* view) {
     if (!uiHandlersOf(view).frame) return;
     view->ui.frameRequested = true;
     const double wait = view->ui.lastFrameStart + uiRefreshInterval() - uiMonotonicSeconds();
-    const guint ms = wait > 0 ? (guint)std::ceil(wait * 1000.0) : 0;
+    // An overdue frame must still yield to GTK. A continuously ready default
+    // priority timeout starves resize and layout on slower renderers.
+    const guint ms = wait > 0 ? (guint)std::ceil(wait * 1000.0) : 1;
     view->ui.frameSource = g_timeout_add_full(
         G_PRIORITY_DEFAULT, ms, uiFrameTick, GUINT_TO_POINTER(view->webviewId), nullptr);
 }
@@ -10454,6 +10441,10 @@ ELECTROBUN_EXPORT void loadHTMLInWebView(AbstractView* abstractView, const char*
     }
 }
 
+ELECTROBUN_EXPORT void webviewFocus(AbstractView* abstractView) {
+    if (abstractView) dispatch_sync_main_void([&]() { abstractView->focusPage(); });
+}
+
 ELECTROBUN_EXPORT void webviewGoBack(AbstractView* abstractView) {
     if (abstractView) {
         dispatch_sync_main_void([&]() {
@@ -10965,6 +10956,14 @@ ELECTROBUN_EXPORT bool moveToTrash(char* pathString) {
     return result == TRUE;
 }
 
+// Pass the URI as one argument. A filename must never become shell syntax.
+static bool launchFileUri(gchar* uri) {
+    if (g_app_info_launch_default_for_uri(uri, nullptr, nullptr)) return true;
+    gchar opener[] = "xdg-open";
+    gchar* args[] = {opener, uri, nullptr};
+    return g_spawn_async(nullptr, args, nullptr, G_SPAWN_SEARCH_PATH, nullptr, nullptr, nullptr, nullptr);
+}
+
 void showItemInFolder(char* path) {
     if (!path) return;
     
@@ -10987,22 +10986,9 @@ void showItemInFolder(char* path) {
     // Most Linux desktop environments support xdg-open
     gchar* uri = g_filename_to_uri(parentDir, nullptr, nullptr);
     if (uri) {
-        // Use xdg-open which works across different desktop environments
-        gchar* command = g_strdup_printf("xdg-open \"%s\"", uri);
-        int result = system(command);
-        
-        if (result != 0) {
-            // Fallback: try gio open
-            g_free(command);
-            command = g_strdup_printf("gio open \"%s\"", uri);
-            result = system(command);
-            
-            if (result != 0) {
-                fprintf(stderr, "Failed to open file manager for: %s\n", path);
-            }
+        if (!launchFileUri(uri)) {
+            fprintf(stderr, "Failed to open file manager for: %s\n", path);
         }
-        
-        g_free(command);
         g_free(uri);
     }
     
@@ -11066,30 +11052,30 @@ ELECTROBUN_EXPORT bool openPath(const char* pathString) {
         return false;
     }
 
-    GError* error = nullptr;
-
-    // Use g_app_info_launch_default_for_uri to open with default app
-    gboolean result = g_app_info_launch_default_for_uri(uri, nullptr, &error);
-
-    if (error) {
-        fprintf(stderr, "GIO failed to open path: %s - trying xdg-open\n", error->message);
-        g_error_free(error);
-
-        // Fallback to xdg-open
-        gchar* command = g_strdup_printf("xdg-open \"%s\"", uri);
-        int sysResult = system(command);
-        g_free(command);
-        g_free(uri);
-
-        if (sysResult != 0) {
-            fprintf(stderr, "ERROR: Failed to open path: %s\n", pathString);
-            return false;
-        }
-        return true;
-    }
-
+    const bool result = launchFileUri(uri);
     g_free(uri);
-    return result == TRUE;
+    return result;
+}
+
+static electrobun::notifications::Controller notificationController;
+
+ELECTROBUN_EXPORT void setNotificationHandler(electrobun::notifications::Handler handler) {
+    notificationController.listen(g_eventLoopStopping.load() ? nullptr : handler);
+}
+
+ELECTROBUN_EXPORT bool showNotificationWithOptions(const char *json) {
+    if (g_eventLoopStopping.load() || !json) return false;
+    return dispatch_sync_main([&]() {
+        if (g_eventLoopStopping.load()) return false;
+        GList *windows = gtk_window_list_toplevels();
+        bool focused = false;
+        for (GList *it = windows; it; it = it->next) {
+            if (gtk_window_is_active(GTK_WINDOW(it->data))) { focused = true; break; }
+        }
+        g_list_free(windows);
+        return notificationController.submit(json,
+            g_electrobunName.empty() ? "Electrobun" : g_electrobunName.c_str(), focused);
+    });
 }
 
 // Show a native desktop notification using notify-send
@@ -11112,42 +11098,17 @@ void showNotification(const char* title, const char* body, const char* subtitle,
         bodyStr = std::string(body);
     }
 
-    // Build the notify-send command
-    // Escape single quotes in strings for shell safety
-    auto escapeForShell = [](const std::string& str) -> std::string {
-        std::string result;
-        for (char c : str) {
-            if (c == '\'') {
-                result += "'\\''";
-            } else {
-                result += c;
-            }
-        }
-        return result;
-    };
-
-    std::string command = "notify-send";
-
-    // Add urgency hint (low for silent notifications)
-    if (silent) {
-        command += " --urgency=low";
+    gchar program[] = "notify-send", low[] = "--urgency=low", separator[] = "--";
+    gchar* args[6] = {};
+    size_t i = 0;
+    args[i++] = program;
+    if (silent) args[i++] = low;
+    args[i++] = separator;
+    args[i++] = titleStr.data();
+    if (!bodyStr.empty()) args[i++] = bodyStr.data();
+    if (!g_spawn_async(nullptr, args, nullptr, G_SPAWN_SEARCH_PATH, nullptr, nullptr, nullptr, nullptr)) {
+        fprintf(stderr, "Warning: notify-send failed (is libnotify-bin installed?)\n");
     }
-
-    // Add title
-    command += " '" + escapeForShell(titleStr) + "'";
-
-    // Add body if present
-    if (!bodyStr.empty()) {
-        command += " '" + escapeForShell(bodyStr) + "'";
-    }
-
-    // Execute asynchronously to not block
-    std::thread([command]() {
-        int result = system(command.c_str());
-        if (result != 0) {
-            fprintf(stderr, "Warning: notify-send failed (is libnotify-bin installed?)\n");
-        }
-    }).detach();
 }
 
 ELECTROBUN_EXPORT const char* openFileDialog(const char* startingFolder, const char* allowedFileTypes, int canChooseFiles, int canChooseDirectories, int allowsMultipleSelection) {
@@ -11397,6 +11358,10 @@ const uint8_t* clipboardReadImage(size_t* outSize) {
     });
 }
 
+ELECTROBUN_EXPORT void clipboardFreeImage(const void* data) {
+    free(const_cast<void*>(data));
+}
+
 // clipboardWriteImage - Write PNG image data to clipboard
 ELECTROBUN_EXPORT void clipboardWriteImage(const uint8_t* pngData, size_t size) {
     if (!pngData || size == 0) return;
@@ -11612,13 +11577,37 @@ ELECTROBUN_EXPORT void setApplicationMenu(const char* jsonString, void* applicat
     });
 }
 
-// NOTE: Context menu behavior on Linux is limited compared to macOS.
-// On macOS, you can programmatically show a custom menu at the current mouse position.
-// On Linux/GTK, context menus are typically triggered by right-click events rather than
-// programmatic calls. This function is not supported on Linux.
+// Spark and other SDKs post requests after leaving the input callback.
+// There may be no current GdkEvent to anchor gtk_menu_popup_at_pointer.
+static void popupContextMenu(const char* jsonString, ZigStatusItemHandler handler) {
+    const auto items = parseMenuJson(jsonString);
+    if (items.empty()) return;
+    GtkWidget* menu = createMenuFromParsedItems(items, handler, 0);
+    g_object_ref_sink(menu);
+    g_signal_connect(menu, "selection-done", G_CALLBACK(+[](GtkWidget* popup, gpointer) {
+        // The activation signal may still be on the stack.
+        g_idle_add([](gpointer data) -> gboolean {
+            gtk_widget_destroy(GTK_WIDGET(data));
+            g_object_unref(data);
+            return G_SOURCE_REMOVE;
+        }, popup);
+    }), nullptr);
+    gtk_widget_show_all(menu);
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    gtk_menu_popup(GTK_MENU(menu), nullptr, nullptr, nullptr, nullptr, 0, GDK_CURRENT_TIME);
+    G_GNUC_END_IGNORE_DEPRECATIONS
+}
+
 ELECTROBUN_EXPORT void showContextMenu(const char* jsonString, void* contextMenuHandler) {
-    printf("showContextMenu is not supported on Linux. Use application menus or system tray menus instead.\n");
-    fflush(stdout);
+    if (!jsonString || !*jsonString) return;
+    waitForGTKInit();
+    dispatch_sync_main_void([&]() {
+        try {
+            popupContextMenu(jsonString, reinterpret_cast<ZigStatusItemHandler>(contextMenuHandler));
+        } catch (const std::exception& e) {
+            g_warning("Failed to show context menu: %s", e.what());
+        }
+    });
 }
 
 ELECTROBUN_EXPORT void getWebviewSnapshot(uint32_t hostId, uint32_t webviewId, double x, double y, double width, double height, void* completionHandler) {
@@ -11686,9 +11675,11 @@ ELECTROBUN_EXPORT void stopEventLoop() {
         return;
     }
     g_shuttingDown.store(true);
+    notificationController.listen(nullptr);
     printf("[stopEventLoop] Initiating clean event loop exit\n");
 
     runOnMainThreadAsyncVoid([]() {
+        notificationController.stop();
         wayland_screen_capture::shutdown();
         if (g_cefInitialized.load()) {
             beginCEFShutdownOnMainThread();
@@ -12643,6 +12634,31 @@ ELECTROBUN_EXPORT void getWindowFrame(void* window, double* outX, double* outY, 
                     *outHeight = 0;
                 }
             }
+        }
+    });
+}
+
+ELECTROBUN_EXPORT void getWindowContentSize(void* window, double* outWidth, double* outHeight) {
+    if (!outWidth || !outHeight) return;
+    *outWidth = 0;
+    *outHeight = 0;
+    if (!window) return;
+
+    dispatch_sync_main_void([&]() {
+        if (GTK_IS_WIDGET(window)) {
+            auto* widget = static_cast<GtkWidget*>(window);
+            if (!GTK_IS_WINDOW(widget)) return;
+            gint w = 0, h = 0;
+            gtk_window_get_size(GTK_WINDOW(widget), &w, &h);
+            *outWidth = w;
+            *outHeight = h;
+            return;
+        }
+        auto* x11 = static_cast<X11Window*>(window);
+        XWindowAttributes attrs{};
+        if (x11->display && x11->window && XGetWindowAttributes(x11->display, x11->window, &attrs)) {
+            *outWidth = attrs.width;
+            *outHeight = attrs.height;
         }
     });
 }

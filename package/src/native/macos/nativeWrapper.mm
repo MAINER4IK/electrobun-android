@@ -928,10 +928,13 @@ void releaseObjCObject(id objcObject) {
 @property(nonatomic, assign)
     BOOL isSandboxed; // When true, only eventBridge is active (no RPC)
 @property(nonatomic, assign) BOOL pendingStartTransparent;
+@property(nonatomic, assign) BOOL pendingHidden;
+@property(nonatomic, assign) BOOL pendingKeyboardFocus;
 @property(nonatomic, assign) BOOL pendingStartPassthrough;
 @property(nonatomic, assign) BOOL pendingSpellCheckConfigured;
 @property(nonatomic, assign) BOOL pendingSpellCheckEnabled;
 @property(nonatomic, strong) CALayer *storedLayerMask;
+@property(nonatomic, copy) NSArray *overlayCutouts;
 @property(nonatomic, strong) NSArray<NSString *> *navigationRules;
 @property(atomic, assign) uint32_t resizeGeneration;
 
@@ -1257,6 +1260,8 @@ static NSMenu *createMenuFromConfig(NSArray *menuConfig, StatusItemTarget *targe
 // then create isInteractive that returns !isOffscreen && isPassthrough
 
 - (void)setHidden:(BOOL)hidden {
+  self.pendingHidden = hidden;
+  if (hidden) self.pendingKeyboardFocus = NO;
   [self.nsView setHidden:hidden];
 }
 
@@ -1360,6 +1365,9 @@ static NSMenu *createMenuFromConfig(NSArray *menuConfig, StatusItemTarget *targe
         parsedMasks = nil;
     }
   }
+  // Internal full-size refits carry no new masking instruction. An
+  // explicit [] from a caller still clears the previous cutouts.
+  if (!masksJson || !*masksJson) parsedMasks = self.overlayCutouts;
   [self resizeWithFrame:frame parsedMasks:parsedMasks];
 }
 
@@ -1384,6 +1392,7 @@ static NSMenu *createMenuFromConfig(NSArray *menuConfig, StatusItemTarget *targe
       NSMakeRect(adjustedX, adjustedY, adjustedWidth, adjustedHeight)
       forView:subview];
 
+  self.overlayCutouts = parsedMasks;
   self.nsView.layer.mask = electrobun::createOverlayMask(
       self.nsView.layer.bounds, self.nsView.layer.geometryFlipped, parsedMasks);
 
@@ -1480,7 +1489,9 @@ static NSMenu *createMenuFromConfig(NSArray *menuConfig, StatusItemTarget *targe
 - (BOOL)storePendingResize:(NSRect)frame parsedMasks:(NSArray *)parsedMasks {
   std::lock_guard<std::mutex> lock(pendingResizeMutex);
   if (pendingResizeCancelled) return NO;
-  pendingResizeFrame = frame;
+  // A mask-only change must not overwrite a coalesced explicit frame.
+  if (!hasPendingResize || !NSEqualRects(frame, NSZeroRect))
+    pendingResizeFrame = frame;
   pendingResizeMasks = parsedMasks;
   hasPendingResize = YES;
   pendingResizeGeneration++;
@@ -1497,7 +1508,7 @@ static NSMenu *createMenuFromConfig(NSArray *menuConfig, StatusItemTarget *targe
 - (void)applyPendingResizeIfNeeded {
   // Removal and draining both run on the main thread. Retaining the queue's
   // batch keeps the wrapper alive, but must not resize its retired resources.
-  if (self.isRemoved) return;
+  if (self.isRemoved || !self.nsView) return;
   NSRect frame = NSZeroRect;
   NSArray *masks = nil;
   uint64_t gen = 0;
@@ -1515,6 +1526,10 @@ static NSMenu *createMenuFromConfig(NSArray *menuConfig, StatusItemTarget *targe
     appliedResizeGeneration = gen;
     hasPendingResize = NO;
     pendingResizeMasks = nil;
+  }
+  if (NSEqualRects(frame, NSZeroRect)) {
+    frame = [self renderFrame];
+    frame.origin.y = self.nsView.superview.bounds.size.height - NSMaxY(frame);
   }
   [self resizeWithFrame:frame parsedMasks:masks];
 }
@@ -1595,7 +1610,7 @@ static void schedulePendingResizeDrain() {
 
   for (AbstractView *abstractView in self.abstractViews) {
     NSView *subview = abstractView.nsView;
-    if (abstractView.isRemoved || !subview || subview.superview != self)
+    if (abstractView.isRemoved || !subview || subview.hidden || subview.superview != self)
       continue;
     [abstractView repairMirrorPresentation];
 
@@ -2977,7 +2992,7 @@ static void schedulePendingResizeDrain() {
 
       // Ensure the webview is properly layer-backed and visible
       self.webView.wantsLayer = YES;
-      self.webView.hidden = NO;
+      self.webView.hidden = self.pendingHidden;
 
       // For child webviews (non-autoResize), ensure they appear on top
       if (!autoResize) {
@@ -2995,6 +3010,12 @@ static void schedulePendingResizeDrain() {
 
       // Note: in WkWebkit the webview is an NSView
       self.nsView = self.webView;
+      if (self.pendingKeyboardFocus && !self.webView.hidden) {
+        [self.webView.window makeFirstResponder:self.webView];
+      }
+      self.pendingKeyboardFocus = NO;
+      // The resize drain can run before asynchronous WebKit creation.
+      [self applyPendingResizeIfNeeded];
 
       // Apply deferred initial transparent/passthrough state now that nsView is
       // set
@@ -3909,7 +3930,13 @@ typedef void (*UIViewA11yActionCallback)(void *ctx, uint32_t nodeId,
     self.uiDisplayLink = link;
   }
   if (self.uiDisplayLink) {
-    ((CADisplayLink *)self.uiDisplayLink).paused = NO;
+    // If drawing takes longer than a refresh interval, immediately rearming
+    // from the display callback can starve the main queue indefinitely.
+    // Give pending window commands, timers and webview events a turn.
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (self.uiFrameRequested && self.uiFrame)
+        ((CADisplayLink *)self.uiDisplayLink).paused = NO;
+    });
   } else {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
@@ -8540,6 +8567,20 @@ extern "C" void loadHTMLInWebView(AbstractView *abstractView,
   [abstractView loadHTML:htmlString];
 }
 
+extern "C" void webviewFocus(AbstractView *abstractView) {
+  if (!abstractView) return;
+  runOnMainThreadAsyncVoid(^{
+    if (globalAbstractViews[@(abstractView.webviewId)] != abstractView ||
+        abstractView.pendingHidden) return;
+    NSView *page = abstractView.nsView;
+    if (!page) {
+      abstractView.pendingKeyboardFocus = YES;
+    } else if (!page.isHiddenOrHasHiddenAncestor) {
+      [page.window makeFirstResponder:page];
+    }
+  });
+}
+
 extern "C" void webviewGoBack(AbstractView *abstractView) {
   if (!abstractView) {
     NSLog(@"webviewGoBack: abstractView is null");
@@ -8662,6 +8703,7 @@ extern "C" void wgpuViewSetUIHandlers(AbstractView *abstractView, void *ctx,
     if (!frame && view.uiDisplayLink) {
       [(CADisplayLink *)view.uiDisplayLink invalidate];
       view.uiDisplayLink = nil;
+      view.uiFrameRequested = NO;
     }
   });
 }
@@ -9618,6 +9660,15 @@ extern "C" void setWindowFrame(NSWindow *window, double x, double y,
   });
 }
 
+extern "C" void getWindowContentSize(NSWindow *window, double *outWidth,
+                                     double *outHeight) {
+  runOnMainThreadSyncVoid(^{
+    NSSize size = window.contentView.bounds.size;
+    *outWidth = size.width;
+    *outHeight = size.height;
+  });
+}
+
 extern "C" void getWindowFrame(NSWindow *window, double *outX, double *outY,
                                double *outWidth, double *outHeight) {
   __block NSRect frame = NSZeroRect;
@@ -9638,6 +9689,9 @@ extern "C" void getWindowFrame(NSWindow *window, double *outX, double *outY,
 extern "C" void resizeWebview(AbstractView *abstractView, double x, double y,
                               double width, double height,
                               const char *masksJson) {
+  // A Spark mask update uses (-1, -1) dimensions to retain the
+  // webview's live content bounds, including AppKit-driven resizes.
+  const bool maskOnly = width == -1 && height == -1 && masksJson && *masksJson;
   // Validate frame values - use defaults if NaN or invalid
   if (isnan(x) || isinf(x))
     x = 0;
@@ -9668,6 +9722,7 @@ extern "C" void resizeWebview(AbstractView *abstractView, double x, double y,
     }
   }
 
+  if (maskOnly) frame = NSZeroRect;
   if (![abstractView storePendingResize:frame parsedMasks:parsedMasks]) return;
   g_pendingResizeQueue.enqueue(abstractView);
   schedulePendingResizeDrain();
@@ -10000,6 +10055,10 @@ extern "C" const uint8_t *clipboardReadImage(size_t *outSize) {
   return result;
 }
 
+extern "C" void clipboardFreeImage(const void* data) {
+    free(const_cast<void*>(data));
+}
+
 // clipboardWriteImage - Write PNG image data to clipboard
 extern "C" void clipboardWriteImage(const uint8_t *pngData, size_t size) {
   if (!pngData || size == 0)
@@ -10155,10 +10214,12 @@ extern "C" NSStatusItem *createTray(uint32_t trayId, const char *title,
     NSStatusItem *statusItem = [[NSStatusBar systemStatusBar]
         statusItemWithLength:NSVariableStatusItemLength];
     if (pathToImageString.length > 0) {
-      statusItem.button.image =
-          [[NSImage alloc] initWithContentsOfFile:pathToImageString];
-      [statusItem.button.image setTemplate:isTemplate];
-      statusItem.button.image.size = NSMakeSize(width, height);
+      // AppKit calculates the variable status item width when the image
+      // is assigned. Give it the point size before it sees the source PNG.
+      NSImage *image = [[NSImage alloc] initWithContentsOfFile:pathToImageString];
+      [image setTemplate:isTemplate];
+      image.size = NSMakeSize(width, height);
+      statusItem.button.image = image;
     }
 
     if (titleString.length > 0) {
@@ -10199,8 +10260,13 @@ extern "C" void setTrayImage(NSStatusItem *statusItem, const char *image) {
   if (statusItem) {
     NSString *imgPath = [NSString stringWithUTF8String:image ?: ""];
     runOnMainThreadAsyncVoid(^{
-      statusItem.button.image =
-          [[NSImage alloc] initWithContentsOfFile:imgPath];
+      NSImage *replacement = [[NSImage alloc] initWithContentsOfFile:imgPath];
+      NSImage *previous = statusItem.button.image;
+      if (previous && replacement) {
+        replacement.size = previous.size;
+        [replacement setTemplate:previous.isTemplate];
+      }
+      if (replacement) statusItem.button.image = replacement;
     });
   }
 }
@@ -10242,6 +10308,7 @@ extern "C" void removeTray(NSStatusItem *statusItem) {
   if (statusItem) {
     runOnMainThreadAsyncVoid(^{
       [[NSStatusBar systemStatusBar] removeStatusItem:statusItem];
+      releaseObjCObject(statusItem);
     });
   }
 }
@@ -10608,8 +10675,10 @@ extern "C" const char *sessionGetCookies(const char *partitionIdentifier,
   NSString *filterStr =
       filterJson ? [NSString stringWithUTF8String:filterJson] : @"{}";
 
-  __block char *result = strdup("[]");
-  waitForMainThreadAsyncCompletion(
+  // A late callback must never free or modify the buffer handed to the
+  // caller. Keep completion state owned by the block until it signals.
+  __block NSString *result = nil;
+  const bool completed = waitForMainThreadAsyncCompletion(
       5 * NSEC_PER_SEC, ^(dispatch_semaphore_t completionSemaphore) {
         @autoreleasepool {
           NSData *filterData =
@@ -10674,18 +10743,16 @@ extern "C" const char *sessionGetCookies(const char *partitionIdentifier,
                                                 options:0
                                                   error:&error];
             if (!error) {
-              NSString *resultJson =
+              result =
                   [[NSString alloc] initWithData:jsonData
                                         encoding:NSUTF8StringEncoding];
-              free(result);
-              result = strdup([resultJson UTF8String]);
             }
 
             dispatch_semaphore_signal(completionSemaphore);
           }];
         }
       });
-  return result;
+  return completed && result ? strdup(result.UTF8String) : nullptr;
 }
 
 // Set a cookie for a partition (WKWebView)

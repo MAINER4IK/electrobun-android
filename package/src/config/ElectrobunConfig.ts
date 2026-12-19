@@ -204,14 +204,25 @@ export interface ElectrobunConfig {
 		 * Main process implementation to build and package.
 		 * - "bun": bundle and run the Bun main process entrypoint
 		 * - "cottontail": bundle and run the experimental Cottontail main process entrypoint
+		 * - "spark": compile AssemblyScript or package a Wasm entrypoint with the Spark runtime
 		 * - "zig": run the project-owned root `build.zig` and package its
 		 *   `main` artifact
 		 * - "rust": build and run a Cargo binary target
 		 * - "go": compile and run the Go main process entrypoint
 		 * - "odin": compile and run the Odin main process entrypoint
-		 * @default "bun"
+		 * Defaults to Spark with a spark section, otherwise Bun for legacy projects.
 		 */
-		mainProcess?: "bun" | "cottontail" | "zig" | "rust" | "go" | "odin";
+		mainProcess?: "spark" | "hop" | "bun" | "cottontail" | "zig" | "rust" | "go" | "odin";
+
+		/** Spark source or precompiled Wasm alongside view.html, style.css and an icon. */
+		spark?: {
+			/** @default "main.ts" */
+			entrypoint?: string;
+			/** GPU UI template path relative to the project. Defaults to view.html beside the entrypoint. */
+			view?: string;
+		};
+		/** @deprecated Use spark. */
+		hop?: { entrypoint?: string; view?: string };
 
 		/**
 		 * Bun main process build configuration.
@@ -475,6 +486,11 @@ export interface ElectrobunConfig {
 			 */
 			bundleWGPU?: boolean;
 
+			/** Include Thunder app surfaces in the Spark runner. GPU UI remains available.
+			 * @default true
+			 */
+			bundleThunder?: boolean;
+
 
 			/**
 			 * Default renderer for webviews when not explicitly specified
@@ -554,6 +570,11 @@ export interface ElectrobunConfig {
 			 */
 			bundleWGPU?: boolean;
 
+			/** Include Thunder app surfaces in the Spark runner. GPU UI remains available.
+			 * @default true
+			 */
+			bundleThunder?: boolean;
+
 
 			/**
 			 * Default renderer for webviews when not explicitly specified
@@ -620,6 +641,11 @@ export interface ElectrobunConfig {
 			 * @default false
 			 */
 			bundleWGPU?: boolean;
+
+			/** Include Thunder app surfaces in the Spark runner. GPU UI remains available.
+			 * @default true
+			 */
+			bundleThunder?: boolean;
 
 
 			/**

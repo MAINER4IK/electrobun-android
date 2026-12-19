@@ -1,0 +1,221 @@
+---
+title: Spark windows
+description: Open independent windows, attach BrowserViews and handle window events.
+---
+
+Use `window("Editor")` to name the primary reactive GPU UI window.
+`BrowserWindow.primary()` gives you a handle to that window. Create additional
+windows with `new BrowserWindow(title, width, height, handler)`. Each has a
+stable numeric ID, so two windows can have the same title.
+
+For an app made entirely of independent browser windows, create them in
+`start()` and omit the call to `window()`. No primary GPU UI window will be
+created. A tray app stays alive when its last independent window closes.
+
+## Give each window its own GPU UI
+
+The two counters below use the same template, signal names and exported
+button handler. Each window gets its own GPU UI document and Thunder
+presenter. Both share the app's WebAssembly module, so keep any additional
+application state keyed by window ID.
+
+```ts
+import { BrowserWindow, WindowEvent, currentUIWindowId } from "electrobun"
+
+const page = '<main><button onclick={increment}>Increment</button><h1>{label} · {count}</h1></main>'
+const css = 'body { padding: 16px; background: #172738; color: white; } button { padding: 12px; background: #85fcdb; color: #172738; }'
+
+let left!: BrowserWindow
+let right!: BrowserWindow
+let a = 1
+let b = 10
+
+export function start(): void {
+  left = new BrowserWindow("Left", 300, 170, "opened")
+  right = new BrowserWindow("Right", 300, 170, "opened")
+}
+
+export function opened(id: i32, event: i32): void {
+  if (event != WindowEvent.Ready) return
+  const win = id == left.id ? left : right
+  win.move(id == left.id ? 55 : 390, 120)
+  if (!win.mountUI(page, css)) return
+  win.uiText("label", id == left.id ? "Left" : "Right")
+  win.uiSignal("count", id == left.id ? a : b)
+}
+
+export function increment(): void {
+  const id = currentUIWindowId()
+  if (id == left.id) left.uiSignal("count", ++a)
+  if (id == right.id) right.uiSignal("count", ++b)
+}
+```
+
+Call `mountUI(html, css)` once after the additional window reports
+`Ready`. A true result means the host accepted the request. Set initial
+bindings immediately in that callback so they exist when the template
+mounts. Keep each template and stylesheet within 4,096 UTF-16 code units.
+
+- `uiText(name, text)` and `uiSignal(name, number)` update that window only.
+- Once `uiMounted()` returns true, use `uiValue(id)` and
+  `setUIValue(id, text)` for its form controls.
+- `currentUIWindowId()` returns the additional window's ID during its UI
+  handler or Thunder frame, and zero elsewhere. Save the ID before scheduling asynchronous work.
+- Closing a window releases its document and graphics resources. Reopening
+  creates a fresh window with a new ID.
+
+The primary window continues to use the project's `view.html`, `style.css`
+and top-level bindings.
+For a system webview in a separate window, use `BrowserView`.
+
+## Render a scene in each window
+
+Enable `bundleThunder` and give each GPU UI document up to one `gpuview`.
+The primary window can remain UI-only while additional windows render
+independently. For example, use this template in the `Ready` handler above.
+
+```ts
+win.mountUI(
+  '<main><gpuview id="scene"></gpuview></main>',
+  'body {margin:0} gpuview {display:block;width:200px;height:160px}'
+)
+```
+
+All windows invoke the same exported `frame` function. Use
+`currentUIWindowId()` inside it to choose the camera, animation state and
+drawing commands for that window. The primary scene uses ID zero. Each
+scene receives its own frame timing and input. The guest shares globals,
+so keep mutable scene data and initialization flags keyed by window ID.
+
+You can reuse immutable indexed geometry and textures across scenes.
+Each scene releases its GPU copies on close. Dispose of the shared handles
+only when all scenes have finished using them. For CPU fallback, use
+triangles or indexed drawing. Programmable passes require a GPU. Use a
+full-window view for passes and stick to one rendering mode across windows.
+
+## Open a preview
+
+This example opens a second window from an exported button handler. Use
+`build.copy` to include `preview.html` at `views/mainview/preview.html`.
+
+```ts
+import { window, BrowserWindow, BrowserView, WindowEvent } from "electrobun"
+
+let preview: BrowserWindow | null = null
+
+export function start(): void {
+  window("Editor")
+}
+
+export function openPreview(): void {
+  const existing = preview
+  if (existing) {
+    existing.restore()
+    existing.focus()
+    return
+  }
+  const next = new BrowserWindow("Preview", 640, 480, "previewEvent")
+  if (next.id > 0) preview = next
+}
+
+export function previewEvent(id: i32, event: i32): void {
+  const current = preview
+  if (!current || current.id != id) return
+  if (event == WindowEvent.Ready) {
+    new BrowserView(id, "views://mainview/preview.html")
+  } else if (event == WindowEvent.Closed) {
+    preview = null
+  }
+}
+```
+
+Window changes run on the desktop event queue. Wait for `Ready` before
+inspecting the initial frame. An additional window starts empty. Closing it
+releases its attached views and leaves other windows intact.
+
+## Handle events and inspect state
+
+The optional handler names an exported function with two `i32` arguments.
+Call `onEvent("handler")` to change it or `onEvent("")` to unsubscribe. The
+primary handle has ID zero. Register its handler during `start()` to receive
+its initial `Ready` event.
+
+| WindowEvent | When it fires |
+| --- | --- |
+| Ready | The window exists and can receive views. |
+| Closed | The handle is no longer valid. |
+| Focus, Blur | The window gains or loses focus. |
+| Move, Resize | The window changes position or size. Read `getFrame()` for the latest outer bounds. |
+
+Use `getFrame()` for the outer window in screen coordinates. To lay out a
+`BrowserView` inside the window, use `getContentBounds()`. Its `Rect` starts
+at `(0, 0)` and gives the drawable width and height in logical pixels,
+excluding window decorations. Query it when the window is ready and again
+on `Resize`. Both methods return `null` if the window is unavailable.
+`exists()`, `isVisible()`, `isMinimized()`, `isMaximized()`, `isFullscreen()`
+and `isAlwaysOnTop()` report the latest state. Native window managers can
+complete transitions asynchronously.
+
+- Set the title with `setTitle(title)` and position with `move(x, y)` or `center()`.
+- Use `setFrame(x, y, width, height)` to move and resize in a single request.
+- On macOS, use `setVisibleOnAllWorkspaces(enabled)` and
+  `isVisibleOnAllWorkspaces()` for Spaces. Use `setWindowButtonPosition(x, y)`
+  and `getWindowButtonPosition()` for the window controls.
+- Resize using `resize(width, height)`. Both dimensions must be between 64
+  and 8192 logical pixels. The default size is 640 by 480.
+- Manage presentation with `show()`, `hide()`, `focus()`, `minimize()`,
+  `maximize()`, `restore()`, `fullscreen(enabled)` and `alwaysOnTop(enabled)`.
+- Use `requestClose()` to request a close through the window manager. Call `close()` when finished. A handle can no longer control a window after
+  it closes. Save any changes before closing the last window.
+
+A project can open up to 32 additional BrowserWindows at once. A negative
+ID indicates that the request was rejected. In Spark OS these windows
+stay inside the desktop tab. Remix OS only supports its single preview.
+
+## Open a utility window and confirm before closing
+
+Pass a `WindowOptions` instance as the fifth argument. A hidden window lets
+you prepare the content before the first frame appears. The host copies
+the options during construction. You can reuse the object for other windows.
+
+```ts
+import { BrowserWindow, WindowEvent, WindowOptions, showMessageBox } from "electrobun"
+
+let tool: BrowserWindow | null = null
+let confirming = false
+
+export function start(): void {
+  const options = new WindowOptions()
+  options.hidden = true
+  options.resizable = false
+  options.deferClose = true
+  tool = new BrowserWindow("Palette", 320, 240, "changed", options)
+}
+
+export function changed(id: i32, event: i32): void {
+  const win = tool
+  if (!win || win.id != id) return
+  if (event == WindowEvent.Ready) win.show()
+  if (event == WindowEvent.CloseRequested && !confirming) {
+    confirming = true
+    showMessageBox("Close palette?", "Discard unsaved changes?", "Keep editing,Discard", "confirm")
+  }
+  if (event == WindowEvent.Closed) tool = null
+}
+
+export function confirm(index: i32): void {
+  confirming = false
+  const win = tool
+  if (win && index == 1) win.close()
+}
+```
+
+With `deferClose` enabled, clicking the close button or calling `requestClose()`
+delivers `CloseRequested` to the registered handler. Leave the window open
+to cancel, or call `close()` to finish. Removing the handler restores immediate
+closing. Use `onQuitRequested` separately for app-wide exit requests.
+
+The other options are `activate`, `transparent`, `closable`, `minimizable` and
+`titleBarStyle`. Choose `"default"`, `"hidden"` or `"hiddenInset"` for the title
+bar. An unknown style returns a negative window ID. Control placement and
+decoration depend on the target window manager.

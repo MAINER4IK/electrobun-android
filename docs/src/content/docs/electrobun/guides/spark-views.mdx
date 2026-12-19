@@ -1,0 +1,284 @@
+---
+title: BrowserView in Spark
+description: Address a webview by handle, send messages to a bundled page and respond to native events.
+---
+
+Use a `BrowserView` when your app needs to control individual webviews. Each view belongs to a window. Two views can navigate independently, even if they have the same URL.
+
+## Build the entire window with HTML
+
+A native Spark app can use HTML, CSS and JavaScript for all of its UI.
+Create a `BrowserWindow` in `start()` and attach the system webview when
+that window is ready. With no call to `window()`, this app creates no
+primary GPU UI window.
+
+```ts
+import { BrowserWindow, BrowserView, WindowEvent } from "electrobun"
+
+let shell!: BrowserWindow
+let page!: BrowserView
+
+export function start(): void {
+  shell = new BrowserWindow("Inbox", 960, 680, "changed")
+}
+
+export function changed(id: i32, event: i32): void {
+  if (event == WindowEvent.Ready) {
+    page = new BrowserView(id, "views://mainview/index.html")
+  }
+}
+```
+
+Map `pages` to `views/mainview` with `build.copy` and put the page in
+`pages/index.html`. The view resizes with its window by default. Select
+`bundleThunder: false` in each target's build settings if your app uses
+no programmable Thunder scenes. The smaller runner still supports GPU UI.
+
+### Place a web menu over a live tab
+
+Create the bundled chrome view first. Give each tab its own `BrowserView`
+in the same window with `autoResize` set to `false`. Switch tabs with
+`setHidden` to preserve their pages and histories. The system webview
+engine controls how renderer processes are shared.
+
+In the chrome page, lay out an empty element for the active tab. Measure it
+together with any overlapping menus, then forward the result to Spark.
+
+```js
+const slot = document.querySelector("#tab-content")
+function syncTab() {
+  Spark.postMessage(Spark.measureWebview(slot, ".open-menu"))
+}
+new ResizeObserver(syncTab).observe(slot)
+window.addEventListener("scroll", syncTab, true)
+```
+
+Call `syncTab()` after showing or hiding a menu, switching tabs, or moving
+the slot. For a hidden or empty slot, hide the native view instead.
+Use the chrome view's event handler to choose the destination.
+
+```ts
+export function onChrome(id: i32): void {
+  if (id == chrome.id && BrowserView.eventName(id) == "message") {
+    activeTab.applyLayout(BrowserView.eventDetail(id))
+  }
+}
+```
+
+Here `chrome` and `activeTab` are handles owned by the main process.
+The native update moves the tab and cuts out up to 32 overlapping
+rectangles in one operation. Pointer input inside the cutouts goes to
+the UI underneath. With no matching overlays the cutouts clear.
+For GPU UI chrome use `setMask([new Rect(x, y, width, height)])` with
+logical coordinates relative to the tab, then `clearMask()` when the menu closes.
+
+Use a native build for this pattern. Spark OS prioritizes GPU UI apps and
+its limited page renderer doesn't run this bundled page bridge.
+
+## Open a bundled page
+
+Copy the page into the app with `build.copy` in `electrobun.config.ts`.
+
+```ts
+copy: { "pages": "views/mainview" }
+```
+
+Create the view when its parent window is ready. Keep the handle if you want to send messages or resize the view later.
+
+```ts
+import { window, BrowserWindow, WindowEvent, BrowserView } from "electrobun"
+
+let details: BrowserWindow | null = null
+let page: BrowserView | null = null
+
+export function start(): void {
+  window("Workspace")
+  details = new BrowserWindow("Details", 520, 360, "onWindow")
+}
+
+export function onWindow(id: i32, event: i32): void {
+  if (event == WindowEvent.Ready) {
+    page = new BrowserView(id, "views://mainview/details.html", "onPage")
+  }
+  if (event == WindowEvent.Closed) page = null
+}
+
+export function onPage(id: i32): void {
+  if (!page || page!.id != id) return
+  const name = BrowserView.eventName(id)
+  if (name == "dom-ready") page!.sendMessage("Hello from Spark")
+  if (name == "message") details!.setTitle(BrowserView.eventDetail(id))
+}
+```
+
+In `pages/details.html`, handle the string and send a reply to the main process.
+
+```html
+<p id="message"></p>
+<script>
+  window.addEventListener("message", event => {
+    document.getElementById("message").textContent = event.data
+    window.Spark.postMessage("Message received")
+  })
+</script>
+```
+
+The main process receives the view ID as an `i32`. Read `eventName` and `eventDetail` during the callback. The bridge accepts strings. Validate the contents before acting on them. Keep third-party scripts out of trusted pages.
+
+## Control a view
+
+The constructor takes a window ID, URL, optional event handler, partition name and automatic resizing flag. The default partition is `persist:default`. Pass `false` as the fifth argument to position a view manually with `setFrame(x, y, width, height)`. For the primary window, use window ID zero after `onReady`.
+
+| Task | Methods |
+| --- | --- |
+| Navigate | `loadURL`, `canGoBack`, `goBack`, `canGoForward`, `goForward`, `reload` |
+| Layout | `setFrame`, `setMask`, `clearMask`, `focus`, `setHidden`, `setTransparent`, `setPassthrough` |
+| Reading | `setPageZoom`, `getPageZoom`, `findInPage`, `stopFind`, `setSpellCheck` |
+| Inspect | `openDevTools`, `toggleDevTools`, `closeDevTools` |
+| Lifetime | `onEvent`, `exists`, `remove` |
+
+Changes are queued on the desktop event loop. A successful command means it was accepted. A query made immediately afterward can still see the earlier state. A creation failure returns a zero handle or delivers an `error` event. Removing a view leaves its parent open. Closing a window releases its views. The native host supports up to 32 explicit views per process.
+
+## Route keyboard input to a tab
+
+Call `focus()` after revealing the page. If the browser chrome is also a
+webview, focus the chrome when opening its menu and return focus to the
+selected page when closing it.
+
+```ts
+function switchTabs(previous: BrowserView, next: BrowserView): void {
+  previous.setHidden(true)
+  next.setHidden(false)
+  next.focus()
+}
+```
+
+A true result means the host queued the request. Hidden pages ignore focus
+requests, and the OS still controls which application is active.
+The page controls which HTML element receives text input.
+
+## Show a menu above a webview
+
+A `BrowserView` sits above the UI beneath it. Use a rectangular cutout
+to reveal a menu drawn by GPU UI or by another webview. The revealed UI
+receives pointer events inside the cutout. Outside it, the page stays
+visible and interactive.
+
+```ts
+import { BrowserView, Rect } from "electrobun"
+
+function updateMenu(tab: BrowserView, open: bool): bool {
+  // The tab starts at y=48 in the window. The menu extends from
+  // window y=40 through y=160, covering 112 pixels of the tab.
+  return open ? tab.setMask([new Rect(24, 0, 180, 112)]) : tab.clearMask()
+}
+```
+
+Coordinates are whole logical pixels from the top left of the view.
+Each call replaces the previous list of up to 32 cutouts. Their union is
+clipped to the view. Offsets may be negative. Width and height must be
+positive. The maximum size and absolute offset are 32,768 pixels per axis.
+
+Masks belong to individual views and survive resizing. If the menu moves
+relative to the tab, recompute its overlap. Clear the previous tab's mask
+before switching tabs. Use `setHidden(true)` to hide inactive tabs.
+
+Linux Spark uses the GTK X11 backend, including XWayland on Wayland
+desktops. WebKitGTK cutouts also work in transparent windows when the
+desktop compositor supports transparency. The standalone GTK mask test
+covers native Wayland, but the full Spark host still requires X11 or XWayland.
+
+## Replace page content
+
+Call `setHTML(markup)` after a bundled page sends `dom-ready`. This replaces the document element's contents at the current URL. It keeps the window bridge and does not add a history entry. Attach listeners to the new elements after replacement. Use trusted markup only. Inline event handlers can execute with the page's privileges. For untrusted text, send a message and assign the value to `textContent`.
+
+Spark OS renders a static subset of the markup. Reloading restores the original page.
+
+## Content and platform limits
+
+Bundled `views://` pages can use `sendMessage`, `executeJavascript` and `setPreload`. The preload applies on future navigations. The native bridge runs in the top-level bundled document. HTTPS views have no Spark messaging or script API. Create another view to switch between bundled content and HTTPS. Use `setNavigationRules` with a JSON array of Electrobun glob rules to further restrict navigation.
+
+Spell checking and developer tools depend on the platform's system webview. Spark OS can preview bundled pages and a subset of remote sites. Test scripts, messaging, custom partitions and platform-specific features in native builds.
+
+## Typed requests and replies
+
+Use `SparkRPC` when a bundled page needs a reply from the main process or
+the main process needs a result from a page. Create one instance per view.
+Call `dispatch` in that view’s event callback so requests, replies and
+timeouts reach their handlers. This example serves a typed method and asks
+the page for its title after it loads.
+
+```ts
+import {
+  window, onReady, BrowserView, SparkRPC, RpcMethod, RpcResult, setTitle
+} from "electrobun"
+
+let page!: BrowserView
+let rpc!: SparkRPC
+
+export function start(): void {
+  window("Workspace")
+  onReady("openPage")
+}
+
+export function openPage(): void {
+  page = new BrowserView(0, "views://mainview/details.html", "onPage")
+  rpc = new SparkRPC(page)
+  rpc.handle(new RpcMethod<i32, i32>("double"), double)
+}
+
+function double(n: i32): RpcResult<i32> {
+  if (n < 0 || n > 100) return new RpcResult<i32>(0, "out-of-range")
+  return new RpcResult<i32>(n * 2)
+}
+
+export function onPage(id: i32): void {
+  if (rpc.dispatch(id)) return
+  if (BrowserView.eventName(id) == "dom-ready") {
+    rpc.request(new RpcMethod<string, string>("title"), "Project", showTitle, 3000)
+  }
+}
+
+function showTitle(reply: RpcResult<string>): void {
+  setTitle(reply.ok ? reply.value : "Could not read title")
+}
+```
+
+In `pages/details.html`, register handlers before the page finishes loading.
+A page handler can return a value or a promise. The main-process handler
+returns an immediate `RpcResult`.
+
+```html
+<title>Details</title>
+<output id="result"></output>
+<script>
+  const rpc = window.Spark.rpc
+  rpc.handle("title", prefix => prefix + " · " + document.title)
+  const output = document.querySelector("#result")
+  rpc.request("double", 21, 3000)
+    .then(value => { output.textContent = String(value) })
+    .catch(error => { output.textContent = error.message })
+</script>
+```
+
+The method type specifies the input and output in that order. Each can be a
+`string`, `bool` or signed `i32`. Use the corresponding JavaScript primitive
+on the page. An invalid input returns `invalid-value` before invoking the
+AssemblyScript handler. The main process also checks the type of a page
+reply. Check `reply.ok` before reading `reply.value`. The `error` field
+contains the rejection reason, such as `unknown-method` or `timeout`.
+
+- Each side allows 32 outstanding requests per instance. The native host
+  has 128 deadline slots across all views.
+- The timeout defaults to 5000 ms. Choose 1 through 60000 ms. A timeout
+  ends the wait. Work already started by a handler can still finish.
+- Method names begin with an ASCII letter and can contain letters, digits,
+  periods, underscores and hyphens, up to 63 characters. Packets including
+  their header are limited to 4000 UTF-16 code units. Avoid null characters.
+- Call `rpc.dispose()` before removing or replacing a view and when its
+  parent closes. This releases handlers and ends pending calls with `closed`.
+
+Only top-level bundled `views://` pages receive this native bridge. Keep
+third-party scripts out of these pages and validate application-level values
+before taking actions. HTTPS views and Spark OS static page previews have
+no RPC bridge.

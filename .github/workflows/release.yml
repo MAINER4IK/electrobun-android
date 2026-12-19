@@ -151,7 +151,7 @@ jobs:
     env:
       ELECTROBUN_WINDOWS_DESKTOP_BRIDGE: ${{ matrix.os == 'windows-2022' && '1' || '0' }}
       ELECTROBUN_BUILD_ARCH: ${{ matrix.arch }}
-      EXPECTED_HUTCH_VERSION: '0.31.0'
+      EXPECTED_HUTCH_VERSION: '0.32.0-canary.3'
       # Track the compiled pair explicitly; the published template catalog must match it.
       EXPECTED_PAIRED_COTTONTAIL_VERSION: '0.7.3'
       EXPECTED_COTTONTAIL_VERSION: '0.7.3'
@@ -345,7 +345,7 @@ jobs:
             build-essential \
             cmake \
             pkg-config \
-            xvfb xauth dbus-x11 openbox zenity x11-utils desktop-file-utils \
+            xvfb xauth libxtst6 dbus-x11 dunst libglib2.0-bin openbox zenity x11-utils desktop-file-utils \
             mesa-utils mesa-vulkan-drivers vulkan-tools
 
       - name: Configure Namespace compiler and dependency cache
@@ -401,9 +401,104 @@ jobs:
             package/src/native/build/process_helper.exe
           key: process-helper-${{ runner.environment }}-${{ matrix.platform_name }}-${{ matrix.arch }}-${{ steps.cef-version.outputs.version }}-${{ hashFiles('package/src/native/**/cef_process_helper_*', 'package/scripts/macos-release.js') }}${{ matrix.platform == 'darwin' && matrix.arch == 'x64' && format('-{0}', matrix.os) || '' }}
 
+      - name: Install the Spark compiler dependencies
+        run: npm ci --prefix package/src/browser/hop
+
+      - name: Install the Thunder shader translator
+        if: runner.os != 'Windows'
+        run: cargo install naga-cli --version 30.0.2 --locked
+
       - name: Build for ${{ matrix.platform_name }}-${{ matrix.arch }}
         run: node scripts/package-release.js
         working-directory: package
+
+      - name: Prepare secondary Windows desktop shell
+        if: matrix.platform == 'win32' && matrix.arch == 'arm64'
+        shell: node scripts/ci-desktop-shell.mjs {0} 120
+        run: |
+          # Windows ARM images can leave first-sign-in privacy setup covering
+          # all app windows and blocking Shell_NotifyIcon, even with Explorer
+          # running. Suppress that experience on this disposable CI machine.
+          # https://learn.microsoft.com/windows/client-management/mdm/policy-csp-privacy#disableprivacyexperience
+          foreach ($root in @('HKLM:', 'HKCU:')) {
+            $policy = "$root\SOFTWARE\Policies\Microsoft\Windows\OOBE"
+            New-Item -Path $policy -Force | Out-Null
+            New-ItemProperty -Path $policy -Name DisablePrivacyExperience -Value 1 -PropertyType DWord -Force | Out-Null
+          }
+          $runnerSession = (Get-Process -Id $PID).SessionId
+          $setupProcesses = Get-Process -Name UserOOBEBroker,CloudExperienceHostBroker,WWAHost -ErrorAction SilentlyContinue | Where-Object SessionId -eq $runnerSession
+          if ($setupProcesses) {
+            $setupProcesses | Stop-Process -Force
+            Start-Sleep -Seconds 3
+          }
+          # First-login setup can leave a Start menu flyout covering the apps.
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+          [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+          Start-Sleep -Seconds 1
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class DesktopShell {
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+            public static extern IntPtr FindWindow(string className, string title);
+          }
+          '@
+          Write-Host "Runner session: $((Get-Process -Id $PID).SessionId)"
+          if ([DesktopShell]::FindWindow('Shell_TrayWnd', $null) -eq [IntPtr]::Zero) {
+            Write-Host 'Starting Explorer for notification-area tests.'
+            Start-Process "$env:WINDIR\explorer.exe"
+          }
+          $deadline = (Get-Date).AddSeconds(30)
+          while ([DesktopShell]::FindWindow('Shell_TrayWnd', $null) -eq [IntPtr]::Zero) {
+            if ((Get-Date) -gt $deadline) {
+              throw 'Windows shell notification area is unavailable in the runner session.'
+            }
+            Start-Sleep -Milliseconds 500
+          }
+          Write-Host 'Windows shell notification area is ready.'
+
+      - name: Test Spark Kitchen with the release devkit
+        if: runner.os != 'Linux'
+        shell: node scripts/ci-desktop-shell.mjs {0} 360
+        timeout-minutes: 7
+        run: node scripts/test-spark-kitchen.mjs package/dist --test-views --window-check --session-check --rpc-check --multi-ui-check --tray-check --web-chrome-check --tabs-check --scenes-check
+
+      - name: Test Spark Kitchen with the Linux release devkit
+        if: runner.os == 'Linux'
+        timeout-minutes: 7
+        run: |
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' bash -e -c '
+            openbox > "$RUNNER_TEMP/spark-openbox.log" 2>&1 &
+            trap "kill $! 2>/dev/null || true" EXIT
+            node scripts/test-spark-kitchen.mjs package/dist --test-views --window-check --session-check --rpc-check --multi-ui-check --tray-check --web-chrome-check --tabs-check --scenes-check
+          '
+
+      - name: Build portable Spark browser kit
+        if: matrix.platform == 'linux' && matrix.arch == 'x64'
+        run: |
+          package/src/ui-core/build-browser.sh
+          node package/src/browser/hop/test-compiler.mjs
+          node package/src/browser/hop/test-bindings.mjs
+          node package/src/browser/hop/test-surface.mjs
+          ZIG="$PWD/package/vendors/zig/zig" sh package/src/hop/native/test-linux.sh
+          node package/src/browser/hop/test-network.mjs
+          node package/src/browser/hop/test-insights.mjs
+          node package/src/browser/hop/test-updates.mjs
+          node package/src/browser/hop/test-indexed.mjs
+          node package/src/browser/hop/test-thumper.mjs
+          node package/src/browser/hop/test.mjs
+          node templates/test-hop.mjs
+          SPARK_BROWSER_OUT="$RUNNER_TEMP/spark-browser/api/hop" node package/src/browser/hop/build.mjs
+          tar --format=ustar --sort=name --mtime=@0 --owner=0 --group=0 -czf electrobun-spark-browser.tar.gz -C "$RUNNER_TEMP/spark-browser" api
+
+      - name: Upload Spark browser kit
+        if: matrix.platform == 'linux' && matrix.arch == 'x64'
+        uses: actions/upload-artifact@v6
+        with:
+          name: electrobun-spark-browser
+          path: electrobun-spark-browser.tar.gz
+          if-no-files-found: error
 
       - name: Test normal installer lifecycle on Linux
         if: matrix.platform == 'linux'
@@ -585,52 +680,6 @@ jobs:
           echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
           echo "ELECTROBUN_DIAGNOSTICS_TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
-      - name: Prepare secondary Windows desktop shell
-        if: matrix.platform == 'win32' && matrix.arch == 'arm64'
-        shell: node scripts/ci-desktop-shell.mjs {0} 120
-        run: |
-          # Windows ARM images can leave first-sign-in privacy setup covering
-          # all app windows and blocking Shell_NotifyIcon, even with Explorer
-          # running. Suppress that experience on this disposable CI machine.
-          # https://learn.microsoft.com/windows/client-management/mdm/policy-csp-privacy#disableprivacyexperience
-          foreach ($root in @('HKLM:', 'HKCU:')) {
-            $policy = "$root\SOFTWARE\Policies\Microsoft\Windows\OOBE"
-            New-Item -Path $policy -Force | Out-Null
-            New-ItemProperty -Path $policy -Name DisablePrivacyExperience -Value 1 -PropertyType DWord -Force | Out-Null
-          }
-          $runnerSession = (Get-Process -Id $PID).SessionId
-          $setupProcesses = Get-Process -Name UserOOBEBroker,CloudExperienceHostBroker,WWAHost -ErrorAction SilentlyContinue | Where-Object SessionId -eq $runnerSession
-          if ($setupProcesses) {
-            $setupProcesses | Stop-Process -Force
-            Start-Sleep -Seconds 3
-          }
-          # First-login setup can leave a Start menu flyout covering the apps.
-          Add-Type -AssemblyName System.Windows.Forms
-          [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-          [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-          Start-Sleep -Seconds 1
-          Add-Type @'
-          using System;
-          using System.Runtime.InteropServices;
-          public static class DesktopShell {
-            [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-            public static extern IntPtr FindWindow(string className, string title);
-          }
-          '@
-          Write-Host "Runner session: $((Get-Process -Id $PID).SessionId)"
-          if ([DesktopShell]::FindWindow('Shell_TrayWnd', $null) -eq [IntPtr]::Zero) {
-            Write-Host 'Starting Explorer for notification-area tests.'
-            Start-Process "$env:WINDIR\explorer.exe"
-          }
-          $deadline = (Get-Date).AddSeconds(30)
-          while ([DesktopShell]::FindWindow('Shell_TrayWnd', $null) -eq [IntPtr]::Zero) {
-            if ((Get-Date) -gt $deadline) {
-              throw 'Windows shell notification area is unavailable in the runner session.'
-            }
-            Start-Sleep -Milliseconds 500
-          }
-          Write-Host 'Windows shell notification area is ready.'
-
       # Reuse the native release devkit in this build job. Primary targets keep
       # their full independent VM suites; secondaries exercise only compatibility.
       - name: Test secondary Linux architecture against release devkit
@@ -644,6 +693,9 @@ jobs:
         run: |
           dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' bash -e -c '
             openbox > "$RUNNER_TEMP/architecture-openbox.log" 2>&1 &
+            # Kitchen submits real notifications via the session bus.
+            dunst > "$RUNNER_TEMP/dunst.log" 2>&1 &
+            gdbus wait --session --timeout 10 org.freedesktop.Notifications
             openbox_pid=$!
             trap "kill $openbox_pid 2>/dev/null || true" EXIT
             vulkaninfo --summary
@@ -1323,6 +1375,12 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: node scripts/publish-templates.mjs
+
+  spark-cross-bundle:
+    needs: [release]
+    uses: ./.github/workflows/spark-cross-bundle.yml
+    with:
+      tag: ${{ github.event.inputs.tag || github.ref_name }}
 
   desktop-smoke:
     # Use the public install path only after both npm and the template catalog

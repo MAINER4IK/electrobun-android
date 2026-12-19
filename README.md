@@ -182,6 +182,12 @@ Additional commands, run from `package/`:
 
 ## Staying in sync with upstream
 
+This fork is currently based on Electrobun [`2.0.9-beta.36`](https://github.com/blackboardsh/electrobun/commit/d09ac67e837d17d9536db1762b9ab3cea62814fe).
+This update adds the desktop [Spark SDK and templates](templates/spark-hello-world),
+per-window Thunder scenes, and fixes for native WebView layout, focus, and
+notification callbacks. Spark's desktop features do not change the Android
+target's Bun and system WebView runtime.
+
 ```bash
 git remote add upstream https://github.com/blackboardsh/electrobun.git
 git fetch upstream

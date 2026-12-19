@@ -1,0 +1,33 @@
+# Spark browser prototype
+
+Run from the Electrobun checkout with Zig 0.17.0 and Node 24. Set ZIG to the absolute path to Zig if the pinned vendor toolchain is outside the worktree.
+
+```sh
+package/src/ui-core/build-browser.sh
+cd package/src/browser/hop
+npm ci
+node test.mjs
+node test-compiler.mjs
+node test-bindings.mjs
+node build.mjs
+```
+
+For the optional GPU readback test, serve package/src on loopback with `python3 -m http.server 48179 --bind 127.0.0.1` and open /browser/hop/test-gpu.html in a WebGPU browser. It uses the browser adapter directly. The other test checks a real compile, diagnostics, template, pointer and keyboard dispatch, signal update, resize and recompilation.
+
+The build stages a browser-only kit at package/dist/api/hop. Point the local Dash build's HOP_DEVKIT at package/dist. This deliberately avoids shipping a native devkit or touching Hutch.
+
+## Current boundary
+
+The compiler Worker uses the stock AssemblyScript frontend with a virtual resolver for project .ts files and the Spark SDK. The guest Worker receives a compiled module. The host supplies window and tray actions, reactive text and numbers, field values, browser navigation, input and Thunder rendering. The optional `runtime.desktop(files)` adapter supplies virtual desktop services. Its snapshot carries bundled assets, and its event state contains text clipboard contents and application names. The worker sends commands back to the shell. Without this adapter, desktop imports such as `openWindow` are rejected. The guest has a 16 MiB memory maximum and a two-second response deadline. Each launch owns a disposable guest and a separate UI engine instance. This is for trusted local edits. The shell still processes templates and CSS on its own thread.
+
+The host mounts view.html and style.css. Use onclick={bump} with a named zero-argument export. The SDK uses AssemblyScript's UTF-16 strings. The guest writes numeric state through signal(name, value). A headless module can omit the Spark SDK entirely. There is no npm resolution, general-purpose filesystem or async task scheduler.
+
+GPU UI uses the same Zig template engine, portable text backend, frame builder and WGSL as desktop. The browser adapter draws single-pass frames, falling back to the CPU renderer for layers and image commands or if WebGPU is unavailable. The starter includes a subset font. The icon belongs to the shell. Input includes pointer events, keyboard navigation and typed text.
+
+## Embedded views
+
+The starter declares one `<gpuview id="scene"></gpuview>` and one `<webview src="https://en.wikipedia.org/wiki/Special:Random"></webview>`. The GPU UI layout supplies their content boxes in logical pixels. The cube uses browser WebGPU with a Canvas 2D fallback. The app owns its scene in starter/cube.ts. See [Thunder and Thumper](../../sdks/hop/README.md). The host supplies runtime.webview and returns a cleanup function. Views attach after launch and dispose on relaunch. This first version supports one of each, rectangular placement and webview navigation without transforms.
+
+## Tray actions
+
+Call tray("Show Hello Spark") to register a restore command. Add trayItem("Reset Counter", "reset") or trayCheckbox("Dark Mode", "toggleDark", dark) using the name of a zero-argument export. Call trayCheckbox again with the same handler to reflect changed state. The starter also publishes a numeric dark signal which changes the template class without reloading the app.

@@ -6,7 +6,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import process from "process";
 import { MACOS_DEPLOYMENT_TARGET } from "./macos-release.js";
-import { validateNativeDevkitManifest } from "./validate-native-devkit.mjs";
+import { validateCoreEntries, validateNativeDevkitManifest } from "./validate-native-devkit.mjs";
 import { parseAppCottontailVersion } from "./verify-release-toolchain.mjs";
 import { validateWindowsReleaseArchitecture } from "./windows-binary-architecture.mjs";
 import { selectHutchBinary } from "./hutch-launcher.mjs";
@@ -73,6 +73,30 @@ if (!fs.existsSync(distPath)) {
 	console.error("Error: dist directory not found");
 	process.exit(1);
 }
+
+// Fail fast on stale SDK metadata before building the Spark runners.
+validateNativeDevkitManifest({
+	coreRoot: distPath,
+	expectedVersion: packageMetadata.version,
+	expectedTarget: devkitTarget,
+	expectedAppCottontailVersion: parseAppCottontailVersion(
+		fs.readFileSync(path.join(__dirname, "..", "src", "shared", "cottontail-version.ts"), "utf8"),
+	),
+});
+console.log("Validation passed: native devkit manifest matches release contents");
+
+// Keep the host-side AssemblyScript compiler in the devkit. Hutch selects
+// one runner at package time and leaves the compiler out of applications.
+const packageRoot = path.join(__dirname, "..");
+execFileSync(platform === "win32" ? "python" : "python3", [
+	"src/hop/native/build-target.py",
+	"--arch", archName === "arm64" ? "aarch64" : "x86_64",
+	"--stage-devkit", distPath,
+], {
+	cwd: packageRoot,
+	stdio: "inherit",
+	env: { ...process.env, ZIG: path.join(packageRoot, "vendors", "zig", platform === "win32" ? "zig.exe" : "zig") },
+});
 
 if (platform === "darwin") {
 	const deploymentVerifier = path.join(
@@ -145,15 +169,6 @@ async function createTarballs() {
 	}
 
 	console.log("Validation passed: Found expected platform binaries in dist/");
-	validateNativeDevkitManifest({
-		coreRoot: distPath,
-		expectedVersion: packageMetadata.version,
-		expectedTarget: devkitTarget,
-		expectedAppCottontailVersion: parseAppCottontailVersion(
-			fs.readFileSync(path.join(__dirname, "..", "src", "shared", "cottontail-version.ts"), "utf8"),
-		),
-	});
-	console.log("Validation passed: native devkit manifest matches release contents");
 
 	// 1. Create the Electrobun platform runtime tarball. Hutch and Cottontail
 	// are versioned and distributed independently.
@@ -161,6 +176,7 @@ async function createTarballs() {
 		.readdirSync(distPath)
 		.filter((file) => file !== "cef");
 
+	validateCoreEntries(distPath, coreFiles);
 	if (coreFiles.length > 0) {
 		console.log(`Creating core binaries tarball: ${coreOutputFile}`);
 

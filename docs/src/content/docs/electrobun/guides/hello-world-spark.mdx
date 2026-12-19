@@ -1,0 +1,171 @@
+---
+title: Hello Spark
+description: Build a desktop app with AssemblyScript, GPU UI and a WebAssembly main process.
+---
+
+Spark apps use AssemblyScript for application logic. Hutch compiles that code to WebAssembly and packages it with a small native runner. The desktop app uses the operating system's webview and Electrobun's GPU UI.
+
+## Build online
+
+In [Dash Web](https://dash.electrobun.dev), open **Cloud → Projects → New Spark App**
+and choose Hello Spark. Open **Spark OS** and run the app. Edit a project file
+and save to rebuild the preview.
+
+See [Spark apps and Remixes](https://docs.electrobun.dev/dash/spark-apps-and-remixes/)
+for drafts, sharing and release controls.
+
+## Build locally
+
+Use a Spark-enabled Hutch build, template catalog and matching Electrobun devkit. This preview is under development. If your catalog lacks `spark-hello-world`, the following commands require a newer catalog.
+
+```sh
+hutch electrobun init my-app --template=spark-hello-world
+cd my-app
+hutch run dev
+```
+
+Click the counter, drag the cube, then toggle Dark Mode from the tray menu. Change the heading in `view.html` and save to rebuild.
+
+## Spark OS and native desktop builds
+
+You use the same Spark SDK in both environments. Keep your imports from
+`electrobun`, `electrobun/thumper` and `electrobun/thunder` when you move
+from Dash to a local build. What changes is the **host** that runs your
+WebAssembly module and connects it to the screen, input and operating system.
+
+| | Spark OS in Dash | Native desktop build |
+| --- | --- | --- |
+| App code | The browser runs WebAssembly in a worker | Electrobun’s Zig runner executes WebAssembly with zwasm |
+| GPU UI | The Zig UI engine compiles to WebAssembly | The same engine compiles to native code |
+| Thunder | Browser graphics APIs, including WebGPU and WebGL 2 | Metal on macOS, Direct3D 12 on Windows and Vulkan on Linux |
+| Windows and tray | Dash simulates the desktop inside the preview | The host operating system manages windows and tray menus |
+| Embedded pages | A lightweight viewer supports a subset of web features | The platform’s system webview loads the page |
+
+### What stays inside Spark OS
+
+The clipboard belongs to the Spark OS tab. Copying text in your app won't
+replace your computer's clipboard. Shortcuts work while the desktop has focus.
+Notifications appear inside the preview. The color picker samples canvases
+and solid backgrounds within the desktop.
+
+`applications()` lists projects on that desktop. Launching another project
+asks you to confirm the switch. A native build uses the platform integrations
+available on its target. Test those separately, particularly global shortcuts
+and application discovery.
+
+To preview bundled files, use literal paths in `build.copy`. For example,
+`copy: { "media": "assets", "help.html": "views/mainview/help.html" }` makes
+`asset("logo.png")` read `media/logo.png` and lets
+`openWindow("Help", "views://mainview/help.html")` show a static preview.
+Child windows display basic text and structure. Scripts and styles are omitted.
+The preview allows up to 8 MiB per asset and 16 MiB total.
+
+### Which screen does my app see?
+
+In Spark OS, `getAllDisplays()` reports one virtual display at scale 1.
+Its bounds cover the desktop inside the tab. Its work area excludes the
+taskbar. `maximize()` uses that work area. `fullscreen(true)` fills the
+virtual display until you press Escape or call `fullscreen(false)`.
+Calling `quit()` closes your app and leaves the desktop running.
+
+Native builds report up to 32 system displays. Use `getPrimaryDisplay()`
+for the primary screen and `getWindowFrame()` for the outer window bounds.
+Check for `null` when no display or window is available, including before
+the window opens. In Spark OS, `getCursorScreenPoint()` returns coordinates
+relative to the virtual desktop and returns `null` outside it. A native
+app can follow the cursor beyond its own window.
+
+### What works without a GPU?
+
+A native Spark app can keep its GPU UI controls and basic Thunder triangles
+on screen using the built-in CPU renderer. It selects a fallback for each
+surface when graphics initialization fails. If your app depends on a
+programmable shader, keep essential controls in GPU UI so people can still
+use them when the scene is unavailable.
+
+**Clouds** needs a graphics backend that can execute programmable passes.
+It uses WebGL 2 in Spark OS, Metal on macOS, Vulkan 1.1 on Linux and
+D3D11On12 on Windows. The template includes the generated native shaders.
+Building it doesn't require a shader compiler on your machine.
+
+A VM can still render Clouds through a software graphics driver such as
+Mesa Lavapipe or Windows WARP. These drivers implement the graphics API
+on the CPU. Spark's built-in CPU renderer cannot execute those shaders.
+
+On Windows and Linux the runner copies the scene back to the CPU to blend
+the GPU UI controls over it. This costs more at higher resolutions.
+
+### What to check before shipping
+
+- **Input and windows.** Try dragging the cube beyond the window edge.
+  Spark OS can only deliver pointer events the browser receives. Test focus,
+  resizing, display scaling and tray actions on each target desktop.
+- **Embedded pages.** A blank page in the preview can mean the viewer lacks
+  a web API or cannot fetch a resource. Test navigation, sign-in and cookies
+  in each target’s system webview.
+- **Performance.** The WebAssembly engines, graphics drivers and frame
+  scheduling differ. Either build can be faster. Compare the same scene
+  at the same pixel dimensions with the preview in the foreground. Measure
+  launch time and frame times in a packaged release build on target hardware.
+  Time spent compiling after a save is separate from app startup.
+
+Spark OS stops an app if its worker goes two seconds without responding.
+If a large calculation triggers that message, split the work across frames.
+Native builds have their own execution limits.
+
+## Connect the view to the main process
+
+The button in `view.html` names an exported function and reads a signal.
+
+```html
+<button onclick={bump}>Sparks: {count}</button>
+```
+
+In `main.ts`, change the increment and save. Each click now adds two.
+
+```ts
+export function bump(): void {
+  count += 2
+  signal("count", count)
+}
+```
+
+The template imports `signal` from `"electrobun"`. The compiler supplies that SDK. Use relative imports for your own AssemblyScript modules. TypeScript packages that depend on JavaScript objects, Node APIs or the DOM cannot run directly in the guest.
+
+## Choose what to bundle
+
+The Hello Spark template uses `build.mainProcess: "spark"` and `build.spark.entrypoint: "main.ts"`. Keep `style.css`, `view.html` and the platform icons beside the entrypoint. Hutch also accepts a precompiled `.wasm` entrypoint.
+
+The cube lives in `cube.ts`. Thumper builds the scene and Thunder draws it into the template's `<gpuview>`. The adjacent `<webview>` hosts a web page. For an app with only standard GPU UI controls, remove the GPU view, scene setup and frame export. Then select the smaller runner on each platform you target.
+
+```ts
+build: {
+  mainProcess: "spark",
+  spark: { entrypoint: "main.ts" },
+  mac: { bundleThunder: false },
+  win: { bundleThunder: false },
+  linux: { bundleThunder: false },
+}
+```
+
+GPU UI stays available in both runners, including software rendering. Spark scenes do not require Dawn or `bundleWGPU`.
+
+## Package the app
+
+Run `hutch electrobun build --env=dev` and inspect the app under `build/`. The compiler stays in the devkit. Each platform and architecture needs its own runner and native libraries,
+even when the WebAssembly module is identical. Build and test each target
+with the matching devkit. For macOS signing and notarization or experimental
+Windows signing, configure your own [signing credentials](/electrobun/guides/code-signing/)
+for canary or stable builds.
+
+## Build a larger app
+
+[Kitchen Sink for Spark](https://github.com/blackboardsh/electrobun/tree/main/kitchen/src/spark)
+combines a scratchpad, a child window, reactive controls and a Thumper scene.
+Run `hutch run dev` from `kitchen/src/spark` with a matching Electrobun devkit.
+
+- [Desktop APIs](/electrobun/guides/spark-desktop/) cover lifecycle events, menus, dialogs and shortcuts.
+- [Storage](/electrobun/guides/spark-storage/) covers private files and user-selected documents.
+- [HTTP](/electrobun/guides/spark-network/) explains asynchronous requests and browser restrictions.
+- [Updates](/electrobun/guides/spark-updates/) and [Insights](/electrobun/guides/spark-insights/) use the packaged app's configuration.
+- [Cross-bundling](/electrobun/guides/spark-bundling/) shows how to package one compiled app for multiple desktop targets.

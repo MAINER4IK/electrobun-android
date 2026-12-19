@@ -25,7 +25,7 @@ const WindowsDynamicLibrary = struct {
         _ = FreeLibrary(self.module);
     }
 
-    fn lookup(self: *WindowsDynamicLibrary, comptime T: type, name: [:0]const u8) ?T {
+    pub fn lookup(self: *WindowsDynamicLibrary, comptime T: type, name: [:0]const u8) ?T {
         const address = GetProcAddress(self.module, name.ptr) orelse return null;
         return @ptrCast(@alignCast(address));
     }
@@ -1893,6 +1893,12 @@ pub const Core = struct {
 
     pub fn canWebviewGoForward(self: *Core, webview_id: u32) bool {
         return self.symbols.webview_can_go_forward(webview_id);
+    }
+
+    pub fn webviewFocus(self: *Core, webview_id: u32) !void {
+        const focus = self.lib.lookup(WebviewGoBackFn, "webviewFocus") orelse return error.MissingCoreSymbol;
+        focus(webview_id);
+        try self.ensureLastCallSucceeded();
     }
 
     pub fn webviewGoBack(self: *Core, webview_id: u32) !void {

@@ -282,6 +282,10 @@ const core = (() => {
 				args: [FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr],
 				returns: FFIType.void,
 			},
+			getWindowContentSize: {
+				args: [FFIType.u32, FFIType.ptr, FFIType.ptr],
+				returns: FFIType.void,
+			},
 			getWindowContentOrigin: {
 				args: [FFIType.u32, FFIType.ptr, FFIType.ptr],
 				returns: FFIType.void,
@@ -858,10 +862,6 @@ export const native = (() => {
 				: {}),
 			...(process.platform === "win32"
 				? {
-					getWindowContentSize: {
-						args: [FFIType.ptr, FFIType.ptr, FFIType.ptr],
-						returns: FFIType.void,
-					},
 					setWindowTextHandler: {
 						args: [FFIType.ptr],
 						returns: FFIType.void,
@@ -1434,11 +1434,6 @@ type DarwinNativeWrapperSymbols = {
 };
 
 type WindowsNativeWrapperSymbols = {
-	getWindowContentSize: (
-		window: Pointer,
-		width: Pointer,
-		height: Pointer,
-	) => void;
 	setWindowTextHandler: (handler: Pointer | null) => void;
 };
 
@@ -2064,26 +2059,9 @@ const _ffiImpl = {
 			const windowPtr = getWindowPtr(winId);
 			if (!windowPtr) return { width: 0, height: 0 };
 
-			const getContentSize =
-				getWindowsNativeWrapperSymbols().getWindowContentSize;
-			if (process.platform !== "win32" || typeof getContentSize !== "function") {
-				const xBuf = new Float64Array(1);
-				const yBuf = new Float64Array(1);
-				const widthBuf = new Float64Array(1);
-				const heightBuf = new Float64Array(1);
-				core_.symbols.getWindowFrame(
-					winId,
-					ptr(xBuf),
-					ptr(yBuf),
-					ptr(widthBuf),
-					ptr(heightBuf),
-				);
-				return { width: widthBuf[0]!, height: heightBuf[0]! };
-			}
-
 			const widthBuf = new Float64Array(1);
 			const heightBuf = new Float64Array(1);
-			getContentSize(windowPtr, ptr(widthBuf), ptr(heightBuf));
+			core_.symbols.getWindowContentSize(winId, ptr(widthBuf), ptr(heightBuf));
 			return { width: widthBuf[0]!, height: heightBuf[0]! };
 		},
 		createWebview: (params: {
@@ -2509,14 +2487,13 @@ const _ffiImpl = {
 			return core_.symbols.openPath(toCString(path));
 		},
 		showNotification: (params: NormalizedNotificationOptions): void => {
-			if (process.platform === "darwin") {
+			if (hasNotificationCallbacks) {
 				if (!core_.symbols.showNotificationWithOptions(toCString(JSON.stringify(params)))) {
 					throw new Error("Native notification request was not accepted");
 				}
 				return;
 			}
-			// Existing platform implementations retain their basic delivery behavior;
-			// metadata callbacks and foreground policy are currently macOS-only.
+			// Older native wrappers only support basic delivery.
 			core_.symbols.showNotification(
 				toCString(params.title), toCString(params.body),
 				toCString(params.subtitle), params.silent,
@@ -2841,13 +2818,13 @@ process.on("unhandledRejection", (reason, _promise) => {
 
 process.on("SIGINT", () => {
 	console.log("[electrobun] Received SIGINT, running quit sequence...");
-	const { quit } = require("../core/Utils");
+	const { quit } = require("../core/Utils") as typeof import("../core/Utils");
 	quit();
 });
 
 process.on("SIGTERM", () => {
 	console.log("[electrobun] Received SIGTERM, running quit sequence...");
-	const { quit } = require("../core/Utils");
+	const { quit } = require("../core/Utils") as typeof import("../core/Utils");
 	quit();
 });
 
@@ -3242,7 +3219,7 @@ if (hasFFI) {
 
 	const quitRequestedCallback = new JSCallback(
 		() => {
-			const { quit } = require("../core/Utils");
+			const { quit } = require("../core/Utils") as typeof import("../core/Utils");
 			quit();
 		},
 		{ args: [], returns: "void", threadsafe: true },
@@ -3271,9 +3248,9 @@ const notificationCallback = new JSCallback(
 	},
 	{ args: [FFIType.u32, FFIType.ptr], returns: "void", threadsafe: true },
 );
-if (hasFFI && process.platform === "darwin") {
-	core_.symbols.setNotificationHandler(notificationCallback);
-}
+export const hasNotificationCallbacks = Boolean(
+	hasFFI && core_.symbols.setNotificationHandler(notificationCallback),
+);
 
 // GlobalShortcut module for external use
 export const GlobalShortcut = {

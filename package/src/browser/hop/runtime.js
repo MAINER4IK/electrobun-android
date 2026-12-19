@@ -1,0 +1,515 @@
+import { sceneResources } from './indexed.js'
+import { mountViews } from './views.js'
+import { surface } from '../gpu-ui/surface.js'
+import { gpuCanvas, pipeline } from '../gpu-ui/webgpu.js'
+
+export async function loadRuntime(fetchAsset = fetch) {
+  async function asset(name) {
+    const response = await fetchAsset(name)
+    if (!response.ok) throw Error('Missing asset ' + name)
+    return response
+  }
+  const [module, font, graphics, guest, sdk] = await Promise.all([
+    asset('ui.wasm')
+      .then((r) => r.arrayBuffer())
+      .then((b) => WebAssembly.compile(b)),
+    asset('Roboto-Subset.ttf').then((r) => r.arrayBuffer()),
+    asset('ui.wgsl')
+      .then((r) => r.text())
+      .then(pipeline)
+      .catch((e) => {
+        console.warn(e)
+        return null
+      }),
+    asset('guest.js').then((r) => r.blob()),
+    Promise.all(['index.ts', 'thumper.ts', 'thunder.ts'].map(async name =>
+      [name, await (await asset(name)).text()])).then(Object.fromEntries),
+  ])
+  // Keep the worker script available for fresh runs while offline.
+  const url = URL.createObjectURL(
+    new Blob([guest], { type: 'text/javascript' }),
+  )
+  return { module, font: new Uint8Array(font), graphics, url, sdk }
+}
+
+export function prepare(runtime, compiled, files, onFault) {
+  const worker = new Worker(runtime.url, { type: runtime.workerType ?? 'module' })
+  const passes = WebAssembly.Module.imports(compiled).some(i => i.module === 'hop' && i.name === 'pass')
+  const root = document.createElement('div')
+  root.tabIndex = 0
+  root.setAttribute(
+    'aria-label',
+    'Hop app. Tab to focus the button, Enter to activate, Escape to return to code.',
+  )
+  root.className = 'surface'
+  const signals = new Map(),
+    handlers = new Map()
+  let view,
+    layers,
+    ui,
+    copy,
+    timer,
+    raf,
+    observer,
+    dead = false,
+    pending = 0
+  let capture
+  // WebGPU invalidates the current textures after presentation. Read the
+  // UI and Thunder layers in the same turn, immediately after submission.
+  function flushCapture() {
+    const request = capture
+    capture = null
+    if (!request) return
+    try {
+      const { clientWidth: w, clientHeight: h } = root
+      const scale = Math.min(devicePixelRatio, 2, 2048 / Math.max(w, h))
+      view.paint(Math.round(w * scale), Math.round(h * scale), scale)
+      request.resolve(request.read(root))
+    } catch (error) {
+      request.reject(error)
+    }
+  }
+  const desktop = runtime.desktop?.(files)
+  const readsMetrics = desktop && WebAssembly.Module.imports(compiled).some(
+    i => i.module === 'hop' && ['displays', 'cursorPoint', 'trayBounds', 'trayFrame', 'windowFrame', 'windowState', 'windowCommand', 'browserView'].includes(i.name),
+  )
+  const resources = sceneResources()
+  const children = new Map()
+  const frames = new Set()
+  const animate = WebAssembly.Module.exports(compiled).some(e => e.name === 'frame' && e.kind === 'function')
+  function ticker(id) {
+    if (!animate) return null
+    return (...args) => {
+      if (dead || frames.has(id)) return false
+      frames.add(id)
+      send('frame', undefined, args, false, id)
+      return true
+    }
+  }
+  const run = {
+    desktop, webview: runtime.webview,
+    childUI: desktop && ((id, host, html, css) => {
+      const child = childSurface(runtime, compiled, host, html, css,
+        name => send(name, undefined, undefined, false, id), fail, ticker(id), passes, () => {
+          resources.forget(child)
+          children.delete(id)
+          if (!dead) worker.postMessage({ releaseScene: id })
+        })
+      children.set(id, child)
+      return child
+    }),
+    invoke(handler, ...args) {
+      if (!WebAssembly.Module.exports(compiled).some(e => e.kind === 'function' && e.name === handler))
+        throw Error('Missing desktop handler: ' + handler)
+      send(handler, undefined, args)
+    },
+    captureFrame(read) {
+      return new Promise((resolve, reject) => {
+        if (dead || capture || !root.isConnected) return reject(Error("Preview not ready"))
+        capture = { read, resolve, reject }
+        if (!root.querySelector('[data-renderer="WebGPU"]')) return flushCapture()
+        const request = capture
+        setTimeout(() => {
+          if (request === capture) {
+            capture = null
+            reject(Error("No active GPU frame"))
+          }
+        }, 2500)
+      })
+    },
+    root,
+    title: 'Hop',
+    tray: '',
+    menu: new Map(),
+    select(handler) {
+      if (run.menu.has(handler)) send(handler)
+    },
+    dispose,
+    ready: null,
+    attach,
+  }
+  let resolve, reject
+  run.ready = new Promise((ok, fail) => {
+    resolve = ok
+    reject = fail
+  })
+  function dispose() {
+    dead = true
+    desktop?.dispose()
+    capture?.reject(Error("Preview closed"))
+    capture = null
+    worker.terminate()
+    clearTimeout(timer)
+    cancelAnimationFrame(raf)
+    observer?.disconnect()
+    layers?.dispose()
+    view?.dispose()
+    root.remove()
+  }
+  function fail(error) {
+    if (dead) return
+    if (resolve) {
+      reject(error)
+      dispose()
+    } else {
+      worker.terminate()
+      clearTimeout(timer)
+      onFault(error)
+    }
+  }
+  // Snapshot editable fields only on actions. The guest runs in a worker
+  // and cannot synchronously query the UI document.
+  const fieldIds = Array.from(files['view.html'].matchAll(/<(?:input|textarea|select)\b[^>]*?\sid=["']([^"']+)["']/gi), m => m[1])
+  let buffer
+  function snapshot() {
+    if (!ui || !fieldIds.length) return
+    buffer ??= ui.alloc(8192)
+    if (!buffer) throw Error('Unable to read fields')
+    const fields = new Map()
+    for (const id of fieldIds) {
+      const n = ui.fieldValue(...copy(id), buffer, 8192)
+      fields.set(id, new Uint8Array(ui.memory.buffer, buffer, n).slice())
+    }
+    return fields
+  }
+  function armWatchdog() {
+    timer = setTimeout(() => fail(Error('App stopped after 2 seconds without a response')), 2000)
+  }
+  function send(event, module, args, completion = false, child = 0) {
+    // Each mounted scene already has one outstanding frame at most. Keep
+    // the input budget independent so busy scenes cannot starve other windows.
+    if (dead || (!completion && event !== 'frame' && pending - frames.size >= 16)) return
+    if (!pending++) armWatchdog()
+    const state = event === 'frame' && !readsMetrics ? undefined : desktop?.state(readsMetrics, event === 'frame')
+    if (child && state?.handles) state.handles.currentUI = child
+    worker.postMessage({ event, module, args, child,
+      snapshot: module ? desktop?.snapshot : undefined,
+      state,
+      fields: event === 'frame' ? undefined : snapshot() })
+  }
+  function bind(commands) {
+    view = createSurface(runtime, root, (id) => send(handlers.get(id)))
+    ui = view.ui
+    copy = view.copy
+    bindHandlers(compiled, files['view.html'], ui, copy, handlers)
+    update(commands)
+    const firstChild = commands.find(c => c.kind === 'windowCommand' && c.value.op === 0)
+    const firstTray = commands.find(c => c.kind === 'sparkTray' && c.value.op === 0)
+    run.trayOnly = !!(run.tray || firstTray || firstChild) && !commands.some(c => c.kind === 'window')
+    if (run.trayOnly) run.title = run.tray || firstTray?.value.title || firstChild?.value.text || 'Spark'
+    if (run.transparent || passes) ui.setTransparent(true)
+    if (!ui.mount(...copy(files['view.html']), ...copy(files['style.css'])))
+      throw Error('Check view.html and style.css')
+    layers = mountViews(root, view, runtime, ticker(0), passes)
+    paint(400, 270, 1)
+  }
+  function update(commands, child = 0) {
+    for (const { kind, name, value } of commands) {
+      if (kind === 'frame') resources.draw(child ? children.get(child) : layers, value)
+      if (kind === 'setValue') ui.setField(...copy(name), ...copy(value))
+      if (['navigate', 'back', 'forward', 'reload'].includes(kind)) layers?.navigate(kind, name)
+      if (kind === 'openExternal' && name.startsWith('https://')) runtime.openExternal?.(name)
+      if (kind === 'size') run.size = value
+      if (kind === 'transparent') run.transparent = value
+      if (kind === 'alwaysOnTop') run.alwaysOnTop = value
+      if (kind === 'window') run.title = name
+      if (kind === 'tray') run.tray = name
+      if (kind === 'menu') {
+        const { handler, checked } = value
+        if (
+          !WebAssembly.Module.exports(compiled).some(
+            (e) => e.kind === 'function' && e.name === handler,
+          )
+        )
+          throw Error('Missing tray handler: ' + handler)
+        if (!run.menu.has(handler) && run.menu.size >= 32)
+          throw Error('Too many tray menu items')
+        run.menu.set(handler, { label: name, checked })
+        run.onMenuChange?.()
+      }
+      if (kind !== 'signal') {
+        if (kind !== 'frame') desktop?.dispatch({ kind, name, value })
+        continue
+      }
+      applySignal(ui, copy, signals, name, value)
+    }
+  }
+  function paint(w, h, scale) {
+    run.renderer = view.paint(w, h, scale)
+    layers.layout()
+  }
+  function repaint() {
+    if (dead || raf) return
+    raf = requestAnimationFrame(() => {
+      raf = 0
+      const { clientWidth: w, clientHeight: h } = root
+      if (!w || !h) return
+      const s = Math.min(devicePixelRatio, 2, 2048 / Math.max(w, h))
+      try {
+        paint(Math.round(w * s), Math.round(h * s), s)
+      } catch (e) {
+        fail(e)
+      }
+    })
+  }
+  function attach() {
+    layers.attach()
+    observer = new ResizeObserver(repaint)
+    observer.observe(root)
+    attachInput(root, ui, copy, passes, repaint, fail)
+    repaint()
+  }
+  worker.onerror = (e) => fail(Error(e.message || 'Guest Worker failed'))
+  worker.onmessage = ({ data }) => {
+    if (dead) return
+    if (data.timerComplete && desktop) {
+      send('@timer', undefined, [data.timerComplete], true)
+      return
+    }
+    if (data.httpComplete && desktop) {
+      const { handler, id } = data.httpComplete
+      // Keep the normal guest watchdog and field snapshot behavior. Allow
+      // completions to arrive even when the input queue is saturated.
+      send(handler, undefined, [id], true)
+      return
+    }
+    if (data.frame) frames.delete(data.child)
+    clearTimeout(timer)
+    if (--pending) armWatchdog()
+    try {
+      if (data.error) throw Error(data.error)
+      if (resolve) {
+        bind(data.commands)
+        resolve(run)
+        resolve = null
+      } else {
+        update(data.commands, data.child)
+        if (capture && !data.child && data.commands.some(c => c.kind === 'frame')) flushCapture()
+        if (data.commands.some(c => c.kind !== 'frame')) repaint()
+      }
+    } catch (e) {
+      fail(e)
+    }
+  }
+  send('start', compiled)
+  return run
+}
+
+// A document surface has its own UI instance and a shared graphics device.
+// No application Worker or template bindings are needed for a static page.
+export function createSurface(runtime, root, dispatch = () => {}) {
+  const hardware = document.createElement('canvas')
+  const software = document.createElement('canvas')
+  hardware.hidden = software.hidden = true
+  root.append(hardware, software)
+
+  let gpu
+  if (runtime.graphics) {
+    try {
+      gpu = gpuCanvas(hardware, runtime.graphics)
+    } catch (e) {
+      console.warn(e)
+    }
+  }
+  let view
+  try {
+    view = surface(runtime.module, runtime.font, dispatch, (...args) =>
+      gpu.upload(...args),
+    )
+  } catch (e) {
+    gpu?.dispose()
+    throw e
+  }
+  const { ui } = view
+  function paint(w, h, scale) {
+    const n = gpu && ui.draw(w, h, scale)
+    const canvas = n ? hardware : software
+    hardware.hidden = !n
+    software.hidden = !!n
+    if (canvas.width !== w) canvas.width = w
+    if (canvas.height !== h) canvas.height = h
+    if (n) {
+      gpu.draw(new Uint8Array(ui.memory.buffer, ui.data(), n), scale)
+    } else {
+      const p = ui.frame(w, h, scale)
+      if (!p) throw Error('GPU UI frame failed')
+      const pixels = new Uint8ClampedArray(ui.memory.buffer, p, w * h * 4)
+      software.getContext('2d').putImageData(new ImageData(pixels, w, h), 0, 0)
+    }
+    return n ? 'WebGPU' : 'CPU'
+  }
+
+  return {
+    ...view,
+    paint,
+    dispose() {
+      gpu?.dispose()
+      hardware.remove()
+      software.remove()
+    },
+  }
+}
+
+function bindHandlers(compiled, html, ui, copy, handlers) {
+  for (const match of html.matchAll(
+    /\bon(?:click|input|change|dblclick)\s*=\s*\{\s*(\w+)\s*\}/g,
+  )) {
+    const name = match[1],
+      id = handlers.size + 1
+    if (
+      !WebAssembly.Module.exports(compiled).some(
+        (e) => e.kind === 'function' && e.name === name,
+      )
+    )
+      throw Error('view.html references missing handler ' + name)
+    if (!ui.handler(...copy(name), id)) throw Error('Unable to bind ' + name)
+    handlers.set(id, name)
+  }
+}
+
+function applySignal(ui, copy, signals, name, value) {
+  if (!signals.has(name) && signals.size >= 128) throw Error('Too many signals')
+  if (typeof value === 'string') {
+    const id = ui.textValue(...copy(name), ...copy(value))
+    if (!id) throw Error('Failed to update text')
+    signals.set(name, id)
+    return
+  }
+  if (!Number.isFinite(value)) throw Error('Non-finite signal value')
+  if (!signals.has(name)) {
+    const id = ui.number(...copy(name), value)
+    if (!id) throw Error('Failed to create signal')
+    signals.set(name, id)
+  } else ui.set(signals.get(name), value)
+}
+
+function attachInput(root, ui, copy, passes, repaint, fail) {
+  const input = (kind, x = 0, y = 0) => {
+    try {
+      ui.input(kind, x, y)
+      repaint()
+    } catch (e) {
+      fail(e)
+    }
+  }
+  for (const [i, type] of [
+    'pointermove',
+    'pointerdown',
+    'pointerup',
+    'pointerleave',
+  ].entries()) {
+    root.addEventListener(type, (e) => {
+      if (e.target.closest(passes ? '.webview' : '.webview,.gpuview')) return
+      if (i === 1 && !passes) {
+        root.focus()
+        root.setPointerCapture(e.pointerId)
+      }
+      const r = root.getBoundingClientRect()
+      input(i, e.clientX - r.left, e.clientY - r.top)
+    })
+  }
+  root.onblur = () => input(7)
+  root.onkeydown = (e) => {
+    const overlay = passes && e.target.closest('.gpuview')
+    if (e.target !== root && !overlay) return
+    if (e.key !== 'Tab' && !e.isComposing && !e.altKey) {
+      const primary = e.metaKey || e.ctrlKey
+      const printable = !primary && [...e.key].length === 1
+      if ((printable || ['Backspace','Delete','Home','End','ArrowLeft','ArrowRight','ArrowDown','ArrowUp','Enter'].includes(e.key) || (primary && e.key === 'a')) &&
+          ui.editKey(...copy(e.key), e.shiftKey, primary, printable)) {
+        e.preventDefault()
+        repaint()
+        return
+      }
+    }
+    if (overlay) return
+    if (e.key === 'Tab') {
+      e.preventDefault()
+      input(4, +e.shiftKey)
+    }
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      input(5)
+    }
+  }
+  root.onkeyup = (e) => {
+    if (e.target !== root) return
+    if (e.key === 'Enter' || e.key === ' ') input(6)
+  }
+}
+
+// One GPU UI instance per child. Child documents share the app's worker
+// and graphics device, never the main document's UI memory or handler table.
+function childSurface(runtime, compiled, host, html, css, invoke, fail, tick, passes, release) {
+  const root = document.createElement('div')
+  root.tabIndex = 0
+  root.className = 'surface'
+  root.style.cssText = 'position:absolute;inset:0;overflow:hidden'
+  const handlers = new Map()
+  const signals = new Map()
+  const view = createSurface(runtime, root, id => invoke(handlers.get(id)))
+  const { ui, copy } = view
+  const fields = Array.from(html.matchAll(/<(?:input|textarea|select)\b[^>]*?\sid=["']([^"']+)["']/gi), m => m[1])
+  const decoder = new TextDecoder()
+  let layers
+  let mounted = false, dead = false, raf = 0, buffer
+  const observer = new ResizeObserver(repaint)
+  function repaint() {
+    if (raf || dead || !mounted) return
+    raf = requestAnimationFrame(() => {
+      raf = 0
+      const { clientWidth: w, clientHeight: h } = root
+      if (!w || !h) return
+      const scale = Math.min(devicePixelRatio, 2, 2048 / Math.max(w, h))
+      try {
+        view.paint(Math.round(w * scale), Math.round(h * scale), scale)
+        layers.layout()
+      } catch (error) { fail(error) }
+    })
+  }
+  // Let the rest of the command batch seed template signals before mounting.
+  queueMicrotask(() => {
+    if (dead) return
+    try {
+      bindHandlers(compiled, html, ui, copy, handlers)
+      if (passes) ui.setTransparent(true)
+      if (!ui.mount(...copy(html), ...copy(css))) throw Error('Check child window UI markup and styles')
+      mounted = true
+      host.prepend(root)
+      layers = mountViews(root, view, runtime, tick, passes)
+      layers.attach()
+      attachInput(root, ui, copy, passes, repaint, fail)
+      observer.observe(root)
+      repaint()
+    } catch (error) { fail(error) }
+  })
+  return {
+    draw(value) { layers?.draw(value) },
+    get mounted() { return mounted },
+    update(op, name, value) {
+      if (op === 5) ui.setField(...copy(name), ...copy(value))
+      else applySignal(ui, copy, signals, name, value)
+      repaint()
+    },
+    fields() {
+      if (!mounted || !fields.length) return
+      buffer ??= ui.alloc(8192)
+      if (!buffer) throw Error('Unable to read child window fields')
+      const result = new Map()
+      for (const name of fields) {
+        const n = ui.fieldValue(...copy(name), buffer, 8192)
+        result.set(name, decoder.decode(new Uint8Array(ui.memory.buffer, buffer, n)))
+      }
+      return result
+    },
+    dispose() {
+      dead = true
+      cancelAnimationFrame(raf)
+      observer.disconnect()
+      layers?.dispose()
+      release()
+      view.dispose()
+      root.remove()
+    },
+  }
+}

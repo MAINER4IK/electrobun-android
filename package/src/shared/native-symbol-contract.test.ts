@@ -129,7 +129,6 @@ const expectedDirectWrapperDarwinSymbols = [
 	"wgpuViewSetAlphaBlending",
 ].sort();
 const expectedDirectWrapperWindowsSymbols = [
-	"getWindowContentSize",
 	"setWindowTextHandler",
 ].sort();
 
@@ -349,13 +348,15 @@ describe("SDK to ElectrobunCore ABI", () => {
 
 
 describe("Notification callback ABI", () => {
-	test("exposes optional macOS callbacks through portable core exports", () => {
+	test("exposes optional notification callbacks through portable core exports", () => {
 		for (const symbol of ["showNotificationWithOptions", "setNotificationHandler"]) {
 			expect(coreExports).toContain(symbol);
 			expect(eagerCoreDemands.typescript).toContain(symbol);
 			expect(coreOptionalWrapperSymbols).toContain(symbol);
 			expect(coreLazyWrapperSymbols).not.toContain(symbol);
-			expect(definesNativeFunction(sources.wrappers.darwin, symbol)).toBe(true);
+			for (const source of Object.values(sources.wrappers)) {
+				expect(definesNativeFunction(source, symbol)).toBe(true);
+			}
 			expect(directWrapperCommonSymbols).not.toContain(symbol);
 		}
 	});

@@ -3857,6 +3857,13 @@ export fn getWindowFrame(
     get_window_frame(window, x, y, width, height);
 }
 
+export fn getWindowContentSize(window_id: u32, width: *f64, height: *f64) void {
+    const GetWindowContentSizeFn = *const fn (WindowPtr, *f64, *f64) callconv(.c) void;
+    const window = requireWindowPtr(window_id) orelse return;
+    const size = lookupNativeSymbol(GetWindowContentSizeFn, "getWindowContentSize") orelse return;
+    size(window, width, height);
+}
+
 export fn getWindowContentOrigin(window_id: u32, x: *f64, y: *f64) void {
     const GetWindowContentOriginFn = *const fn (WindowPtr, *f64, *f64) callconv(.c) void;
     const window = requireWindowPtr(window_id) orelse return;
@@ -4144,6 +4151,14 @@ export fn webviewCanGoForward(webview_id: u32) bool {
     const webview = lookupWebviewPtr(webview_id) orelse return false;
     const webview_can_go_forward = lookupNativeSymbol(WebviewCanGoForwardFn, "webviewCanGoForward") orelse return false;
     return webview_can_go_forward(webview);
+}
+
+export fn webviewFocus(webview_id: u32) void {
+    clearLastError();
+    const FocusFn = *const fn (WebviewPtr) callconv(.c) void;
+    const webview = requireWebviewPtr(webview_id) orelse return;
+    const focus = lookupNativeSymbol(FocusFn, "webviewFocus") orelse return;
+    focus(webview);
 }
 
 export fn webviewGoBack(webview_id: u32) void {
@@ -4822,6 +4837,17 @@ fn nativeNotificationTrampoline(json: [*:0]const u8) callconv(.c) void {
     if (handler) |callback| dispatchRuntimePostMessage(callback, 0, std.mem.span(json));
 }
 
+// Probe the actual wrapper without registering a handler or prompting the user.
+// Core forwards these optional symbols even when a legacy wrapper lacks them.
+export fn notificationCapabilities() i32 {
+    const NativeHandler = *const fn ([*:0]const u8) callconv(.c) void;
+    const SetHandlerFn = *const fn (?NativeHandler) callconv(.c) void;
+    const ShowFn = *const fn ([*:0]const u8) callconv(.c) bool;
+    if (lookupOptionalNativeSymbol(SetHandlerFn, "setNotificationHandler") == null or
+        lookupOptionalNativeSymbol(ShowFn, "showNotificationWithOptions") == null) return 0;
+    return 3;
+}
+
 export fn setNotificationHandler(handler: ?WebviewPostMessageHandler) bool {
     const NativeHandler = *const fn ([*:0]const u8) callconv(.c) void;
     const SetHandlerFn = *const fn (?NativeHandler) callconv(.c) void;
@@ -4950,6 +4976,22 @@ export fn clipboardReadImage(out_size: *u64) ?*const anyopaque {
     const ClipboardReadImageFn = *const fn (*u64) callconv(.c) ?*const anyopaque;
     const clipboard_read_image = lookupNativeSymbol(ClipboardReadImageFn, "clipboardReadImage") orelse return null;
     return clipboard_read_image(out_size);
+}
+
+// Keep ownership within the allocating wrapper, including Windows static CRT builds.
+export fn clipboardCopyPNG(dest: ?[*]u8, capacity: usize) usize {
+    const release = lookupOptionalNativeSymbol(*const fn (*const anyopaque) callconv(.c) void, "clipboardFreeImage") orelse return 0;
+    var size: u64 = 0;
+    const ptr = clipboardReadImage(&size) orelse return 0;
+    defer release(ptr);
+    if (size < 8 or size > 16 << 20) return 0;
+    const bytes = @as([*]const u8, @ptrCast(ptr))[0..@as(usize, @intCast(size))];
+    if (!std.mem.startsWith(u8, bytes, "\x89PNG\r\n\x1a\n")) return 0;
+    if (dest) |out| {
+        if (capacity < bytes.len) return 0;
+        @memcpy(out[0..bytes.len], bytes);
+    }
+    return bytes.len;
 }
 
 export fn clipboardWriteImage(data: ?*const anyopaque, size: u64) void {

@@ -26,8 +26,65 @@
             "link": "/electrobun/guides/what-is-electrobun/"
           },
           {
+            "label": "Spark SDK",
+            "items": [
+              {
+                "label": "Choosing Spark",
+                "link": "/electrobun/guides/spark-compatibility/"
+              },
+              {
+                "label": "Desktop APIs",
+                "link": "/electrobun/guides/spark-desktop/"
+              },
+              {
+                "label": "Windows",
+                "link": "/electrobun/guides/spark-windows/"
+              },
+              {
+                "label": "Browser views",
+                "link": "/electrobun/guides/spark-views/"
+              },
+              {
+                "label": "Webview sessions",
+                "link": "/electrobun/guides/spark-sessions/"
+              },
+              {
+                "label": "System integration",
+                "link": "/electrobun/guides/spark-system/"
+              },
+              {
+                "label": "WebSockets",
+                "link": "/electrobun/guides/spark-sockets/"
+              },
+              {
+                "label": "Files and storage",
+                "link": "/electrobun/guides/spark-storage/"
+              },
+              {
+                "label": "HTTP requests",
+                "link": "/electrobun/guides/spark-network/"
+              },
+              {
+                "label": "Updates",
+                "link": "/electrobun/guides/spark-updates/"
+              },
+              {
+                "label": "Insights",
+                "link": "/electrobun/guides/spark-insights/"
+              },
+              {
+                "label": "Cross-bundling",
+                "link": "/electrobun/guides/spark-bundling/"
+              }
+            ]
+          },
+          {
             "label": "Hello World",
             "items": [
+              {
+                "label": "Spark",
+                "link": "/electrobun/guides/hello-world-spark/"
+              },
               {
                 "label": "Cottontail",
                 "link": "/electrobun/guides/hello-world/"

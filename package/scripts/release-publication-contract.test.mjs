@@ -1104,7 +1104,7 @@ const namespaceRoutes = {
 	"windows-2022": "namespace-profile-win-x64",
 };
 const releaseWorkflowNames = new Set([
-	"release.yml", "ui-core.yml", "test-vm.yml", "desktop-smoke.yml", "warren.yml",
+	"release.yml", "ui-core.yml", "test-vm.yml", "desktop-smoke.yml", "spark-cross-bundle.yml", "warren.yml",
 ]);
 
 function workflowRunnerCases(source) {
@@ -1124,7 +1124,7 @@ function workflowRunnerCases(source) {
 }
 
 for (const filename of [
-	"release.yml", "ui-core.yml", "test-vm.yml", "desktop-smoke.yml",
+	"release.yml", "ui-core.yml", "test-vm.yml", "desktop-smoke.yml", "spark-cross-bundle.yml",
 	"source-desktop-smoke.yml", "template-acceptance.yml", "runtime-smoke.yml",
 	"macos-display-helper.yml", "native-installer-lifecycle.yml",
 	"launcher-stdio.yml", "windows-native-harness.yml",
@@ -1208,7 +1208,7 @@ test("every Namespace Windows release job verifies archive capabilities before i
 			auditedJobs++;
 		}
 	}
-	assert.equal(auditedJobs, 7, "audit all seven Namespace Windows jobs in the release graph");
+	assert.equal(auditedJobs, 8, "audit all eight Namespace Windows jobs in the release graph");
 });
 
 test("Namespace VM routing preserves Linux navigation stress and Windows updater settings", () => {
@@ -1554,4 +1554,18 @@ test("Intel image changes invalidate only its compiled CEF and process helper ca
 	}
 	assert.doesNotMatch(namedStep(build, "Cache core build dependencies"), /matrix\.os/,
 		"pinned downloaded dependencies do not need image invalidation");
+});
+
+test("Spark launch runners check out the Windows archive action and its tooling", () => {
+	const spark = readFileSync(new URL("../../.github/workflows/spark-cross-bundle.yml", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+	const launch = job(spark, "launch");
+	const setup = namedStep(launch, "Set up native Windows archive tooling");
+	assert.match(setup, /uses: \.\/\.github\/actions\/setup-windows-tar/);
+	const checkout = launch.slice(0, launch.indexOf("      - name: Set up native Windows archive tooling"));
+	assert.match(checkout, /uses: actions\/checkout@/);
+	if (checkout.includes("sparse-checkout:")) {
+		for (const path of [".github/actions", "scripts", "package/scripts"]) {
+			assert.ok(checkout.split("\n").some(line => line.trim() === path), "Missing " + path);
+		}
+	}
 });

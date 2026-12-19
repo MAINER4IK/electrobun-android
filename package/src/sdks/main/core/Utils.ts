@@ -1,4 +1,4 @@
-import { ffi, native } from "../proc/native";
+import { ffi, native, hasNotificationCallbacks } from "../proc/native";
 import { electrobunEventEmitter } from "../events/eventEmitter";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, posix, resolve, win32 } from "node:path";
@@ -120,15 +120,17 @@ export const showNotificationAsync = async (options: NotificationOptions): Promi
 	return normalized.id;
 };
 
-/** Listen for macOS notification clicks while this process is running. */
+/** Listen for notification clicks while this process is running. */
 export const onNotificationClick = (
 	callback: (notification: NotificationClick) => void,
 ): (() => void) => subscribeNotificationClicks(electrobunEventEmitter, callback);
 
 /** Implementation support; this does not indicate notification permission. */
 export const notificationCapabilities = Object.freeze({
-	clickEvents: process.platform === "darwin" || IS_ANDROID,
-	foregroundPresentation: process.platform === "darwin" || IS_ANDROID,
+	// The native module imports Utils during bootstrap. Read its negotiated
+	// capabilities only after the entry point has finished loading.
+	get clickEvents() { return IS_ANDROID || hasNotificationCallbacks; },
+	get foregroundPresentation() { return IS_ANDROID || hasNotificationCallbacks; },
 });
 
 let isQuitting = false;
@@ -367,7 +369,7 @@ const coreGraphics = (() => {
 	if (OS !== "macos") return null;
 	try {
 		// eslint-disable-next-line @typescript-eslint/no-require-imports
-		const { dlopen, FFIType } = require("bun:ffi");
+		const { dlopen, FFIType } = require("bun:ffi") as typeof import("bun:ffi");
 		return dlopen(
 			"/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics",
 			{

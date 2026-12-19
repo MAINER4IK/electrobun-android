@@ -1,0 +1,205 @@
+---
+title: Spark desktop integration
+description: Handle window state, native menus, file selection, keyboard shortcuts and application events in AssemblyScript.
+---
+
+## Opening a document
+
+Set up the window and register named handlers in `start()`. The host calls
+the export passed to `onReady()` once the UI is mounted, or once the tray
+is installed for a tray-only app. A handler name refers to an exported
+function in the main module.
+
+```ts
+import {
+  window, onReady, setApplicationMenu, openFileDialog,
+  dialogPath, readTextFile, setValue, showMessageBox, quit
+} from "electrobun"
+
+export function start(): void {
+  window("Reader")
+  onReady("installMenu")
+}
+
+export function installMenu(): void {
+  setApplicationMenu('[{"label":"File","submenu":[{"label":"Open…","action":"choose"},{"label":"Quit","action":"exitApp"}]}]')
+}
+
+export function choose(): void {
+  openFileDialog("selected", "txt,md")
+}
+
+export function selected(): void {
+  const path = dialogPath()
+  if (path.length == 0) return
+  const text = readTextFile(path)
+  if (text == null) {
+    showMessageBox("Reader", "Could not read the file.", "Retry,Cancel", "retry")
+    return
+  }
+  if (text.length > 4096 || text.includes("\u0000")) {
+    showMessageBox("Reader", "Select a shorter text file.", "OK", "dismiss")
+    return
+  }
+  setValue("document", text)
+}
+
+export function dismiss(index: i32): void {}
+
+export function retry(index: i32): void {
+  if (index == 0) choose()
+}
+
+export function exitApp(): void { quit() }
+```
+
+This example uses the 4,096 UTF-16 code unit limit for a single `setValue` call.
+Give the window its own Open button so the same action is available on
+systems without an application menu.
+
+```html
+<button onclick={choose}>Open…</button>
+<textarea id="document"></textarea>
+```
+
+The file picker accepts one existing file. Omit the filter to show all
+files. Read `dialogPath()` in the callback. Cancellation returns an empty
+string. A selected file becomes accessible to the app through the
+[Spark storage API](/electrobun/guides/spark-storage/).
+
+Message boxes return a zero-based button index to the handler. Supply
+up to eight comma-separated labels. Handle a negative index as cancellation
+or failure. The host queues dialogs until the calling function returns.
+
+## Menus and shortcuts
+
+`setApplicationMenu(json)` replaces the application menu. The Linux
+wrapper currently omits the menu bar. Use `showContextMenu(json)` for a
+popup at the pointer. Both accept a JSON array of items. An item can
+contain a `label`, an `action` naming a zero-argument export, a `submenu`
+array, and boolean `enabled` and `checked` flags. Use
+`{"type":"separator"}` for a divider.
+
+```ts
+import { showContextMenu, shortcut, unregisterShortcut } from "electrobun"
+
+export function showActions(): void {
+  showContextMenu('[{"label":"Open…","action":"choose"}]')
+}
+
+export function enableShortcut(): void {
+  shortcut("CommandOrControl+Shift+O", "choose")
+}
+
+export function disableShortcut(): void {
+  unregisterShortcut("CommandOrControl+Shift+O")
+}
+```
+
+The native host accepts up to 32 shortcuts. Other applications or the
+operating system may already own an accelerator. Check
+`isShortcutRegistered(keys)` and use `unregisterAllShortcuts()` to
+release the app's registrations. In Spark OS the desktop must have focus.
+
+## Window and application events
+
+Read `isVisible()`, `isMinimized()`, `isMaximized()`, `isFullscreen()`
+and `isAlwaysOnTop()` after the window opens. These report a snapshot.
+Window commands run on the event loop, so a query immediately after
+`maximize()` can still report the previous state.
+
+On macOS, `onReopen("reopen")` receives application reopen requests and
+`onOpenURL("receive")` handles URLs delivered to the app. Read
+`openedURL()` in that handler. Register the URL scheme in the app bundle
+and validate incoming URLs before using them. Windows and Linux do not
+currently deliver these events through the native wrapper.
+
+`clipboardFormats()` returns an array of available formats. Check for
+`"text"` before calling `clipboardReadText()`. Spark OS has a separate,
+text-only clipboard scoped to the desktop tab.
+
+## Timers
+
+Use an exported function name for work that should run after the UI is ready.
+A timer runs on the event loop, so keep the callback short.
+
+```ts
+import { setInterval, clearInterval, signal } from "electrobun"
+
+let count = 0
+let clock = 0
+export function beginCounting(): void {
+  if (!clock) clock = setInterval("tick", 1000)
+}
+export function tick(): void {
+  signal("seconds", ++count)
+  if (count >= 60) {
+    clearInterval(clock)
+    clock = 0
+    count = 0
+  }
+}
+```
+
+Use `setTimeout("handler", delay)` for a single callback and
+`clearTimeout(id)` to cancel it. Delays use milliseconds with a minimum
+of 10 ms. Scheduling returns zero for a negative delay, an empty handler
+or a full table of 64 timers. Timing is approximate. Background browser tabs
+can throttle callbacks. For animation, use the frame callback.
+
+## Discover and launch apps
+
+Use `applications()` to populate a picker, then pass the selected display
+name unchanged to `launchApplication(name)`. The host ignores unknown names.
+It resolves a registered app without interpreting the string as a command,
+path or URL. Names depend on the desktop and its language.
+
+```ts
+import { applications, launchApplication, value } from "electrobun"
+
+export function launchSelection(): void {
+  const name = value("selection")
+  if (applications().includes(name)) launchApplication(name)
+}
+```
+
+| Environment | Source of application names |
+| --- | --- |
+| macOS | App bundles in the system, shared and user Applications folders |
+| Windows | Shell Applications folder, including registered desktop and packaged apps |
+| Linux | Visible desktop entries reported by GIO |
+| Spark OS | Projects on the virtual desktop. Launching requests a project switch. |
+
+Two apps with identical display names share one entry. The host chooses the
+first match. The list uses a 64 KiB buffer. Windows and Linux stop at a whole
+name when the list exceeds this limit. Remix OS has no application registry.
+
+## Closing a desktop app
+
+Use `onQuitRequested("beforeExit")` to handle a quit request, for example
+to ask whether to save a document. `requestQuit()` follows the same path.
+Call `quit()` when your app is ready to exit. Passing an empty handler name
+restores the default behavior. `setExitOnLastWindowClosed(false)` lets a
+native app keep running after its last window closes. Keep a tray menu
+available so users can still quit. Stopping the preview from Dash always
+terminates the guest.
+
+## Native desktop access
+
+- `getInstallationId()` returns the configured installation ID, or
+  `null` when unavailable. Spark OS does not supply a machine identifier.
+- `captureScreenRegion(x, y, width, height)` returns row-major RGBA bytes
+  for a native desktop rectangle or `null` on failure. Ask the user before
+  capturing their screen. Capture outside the animation callback. The limit
+  is 2,097,152 logical pixels. Operating system permissions still apply.
+  Spark OS cannot capture the host desktop.
+- `setDockIconVisible(enabled)` and `isDockIconVisible()` manage the
+  macOS Dock icon. Other targets return false.
+
+## Clipboard images
+
+Use `clipboardWriteImage(png)` with a PNG byte array up to 16 MiB.
+It returns whether the host accepted the request. `clipboardReadImage()`
+returns PNG bytes or `null`. Windows reads the registered PNG format.
+A clipboard with only a Windows device-independent bitmap yields `null`.
+Spark OS keeps clipboard data inside the desktop session.

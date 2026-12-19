@@ -1,0 +1,28 @@
+body { margin:0; font-family:Roboto,sans-serif; font-size:14px; color:#26334c; background:#f5f7fc; }
+button, input { font-family:Roboto,sans-serif; font-size:14px; color:#26334c; }
+button { height:34px; border:0; padding:0 12px; background:transparent; border-radius:8px; }
+button:hover { background:#dce5f4; }
+button:active { background:#c1d1ef; }
+.strip, .toolbar, form { display:flex; gap:6px; align-items:center; }
+.strip { height:46px; background:#dfe7f5; padding:0 12px; }
+.strip button:hover { background:#edf2fa; }
+.tab { width:178px; text-align:left; overflow:hidden; }
+.tab.active { background:white; color:#234aba; }
+.add { color:#234aba; }
+.spacer { flex:1; }
+.count { font-size:12px; color:#61718a; }
+.toolbar { height:54px; padding:0 12px; background:white; border-bottom:1px solid #dfe7f5; }
+.menu-toggle { width:68px; color:#234aba; background:#eff3ff; }
+.muted { color:#8092aa; }
+form, input { flex:1; }
+input { min-width:0; height:34px; padding:0 12px; border:1px solid #dbe4f3; border-radius:9px; background:#f5f7fc; }
+input:focus { border-color:#355ddd; background:white; }
+input.invalid { border-color:#c34d47; }
+.notice { color:#a4362c; font-size:13px; }
+.go { width:60px; background:#3059ce; color:white; }
+.go:hover { background:#1843b7; }
+.menu { position:absolute; left:0; top:100px; width:228px; height:208px; padding:9px; background:#192944; }
+.menu button { display:block; width:100%; text-align:left; height:38px; color:#f4f8ff; }
+.menu button:hover { background:#354c71; }
+.menu button:active { background:#3059ce; }
+.hidden { display:none; }

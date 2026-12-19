@@ -112,6 +112,18 @@ var dawn_api: ?*wgpu.Api = null;
 var dawn_instance: ?wgpu.Instance = null;
 var dawn_ctx: ?wgpu.Context = null;
 
+/// A native presenter owns its device and consumes the same UI display list.
+/// Input, animation, accessibility and view lifetime stay with this host.
+pub const Presenter = struct {
+    // Optional input for a scene underneath transparent UI. Called under
+    // the UI lock, before the normal document event dispatch.
+    scene_frame: ?*const fn (f64, f64, f64, f64) bool = null,
+    scene_pointer: ?*const fn (*ui_mod.Ui, u32, f32, f32, f64, f64) void = null,
+    scene_key: ?*const fn (*ui_mod.Ui, u32, u32, u32, [*:0]const u8) bool = null,
+    draw: *const fn (*ui_mod.Ui, u32, u32, f32) anyerror!void,
+    release: *const fn () void,
+};
+
 const View = struct {
     /// Never reused: a queued callback must not resolve to a new attachment
     /// merely because its predecessor's allocation address was recycled.
@@ -120,6 +132,7 @@ const View = struct {
     view: *anyopaque,
     surface: wgpu.Surface,
     renderer: *gpu.Renderer,
+    presenter: ?Presenter = null,
     px_w: u32 = 0,
     px_h: u32 = 0,
     scale: f32 = 2,
@@ -260,6 +273,30 @@ fn attachOnMain(ui_id: u32, v: *anyopaque, dawn_path: ?[*:0]const u8, n: Native)
     capi.lock();
     const hv = attachLocked(ui_id, v, dawn_path, n, handles);
     capi.unlock();
+    return publish(n, hv);
+}
+
+/// Called on the native event thread with the view already created.
+pub fn attachPresenter(ui_id: u32, v: *anyopaque, presenter: Presenter) bool {
+    capi.lock();
+    const n = loadNative() orelse {
+        capi.unlock();
+        return false;
+    };
+    const hv = attachPresenterLocked(ui_id, v, n, presenter);
+    capi.unlock();
+    return publish(n, hv);
+}
+
+fn attachPresenterLocked(ui_id: u32, v: *anyopaque, n: Native, presenter: Presenter) ?*View {
+    const ui = capi.engine(ui_id) orelse return null;
+    if (viewFor(ui_id) != null or next_callback_id == std.math.maxInt(usize)) return null;
+    const hv = gpa.create(View) catch return null;
+    hv.* = .{ .callback_id = next_callback_id, .ui_id = ui_id, .view = v, .surface = undefined, .renderer = undefined, .presenter = presenter, .start = now() };
+    return register(hv, ui, n);
+}
+
+fn publish(n: Native, hv: ?*View) bool {
     const attached = hv orelse return false;
     // Publish only the fully initialized context. AppKit handler registration
     // waits for main, whose existing frame callbacks may need the UI lock.
@@ -299,6 +336,11 @@ fn attachLocked(ui_id: u32, v: *anyopaque, dawn_path: ?[*:0]const u8, n: Native,
     r.store = &ui.images;
     const hv = gpa.create(View) catch return null;
     hv.* = .{ .callback_id = next_callback_id, .ui_id = ui_id, .view = v, .surface = surface, .renderer = r, .start = now(), .alpha_mode = pickAlphaMode(api, surface, dawn_ctx.?.adapter) };
+    return register(hv, ui, n);
+}
+
+fn register(hv: *View, ui: *ui_mod.Ui, n: Native) ?*View {
+    const ui_id = hv.ui_id;
     next_callback_id += 1;
     views.append(gpa, hv) catch return null;
     ui.ix.host = .{
@@ -395,8 +437,10 @@ fn retireView(ui_id: u32) ?*View {
 }
 
 fn releaseView(hv: *View) void {
-    hv.renderer.deinit();
-    if (dawn_api) |api| api.surfaceRelease(hv.surface);
+    if (hv.presenter) |p| p.release() else {
+        hv.renderer.deinit();
+        if (dawn_api) |api| api.surfaceRelease(hv.surface);
+    }
     if (hv.capture) |pixels| gpa.free(pixels);
     gpa.destroy(hv);
 }
@@ -439,6 +483,7 @@ fn onPointer(ctx: ?*anyopaque, kind: u32, x: f64, y: f64, a: f64, b: f64, mods_r
     const m = mods(mods_raw);
     const fx: f32 = @floatCast(x);
     const fy: f32 = @floatCast(y);
+    if (hv.presenter) |p| if (p.scene_pointer) |send| send(ui, kind, fx, fy, a, b);
     switch (kind) {
         0 => ui.ix.pointerMove(fx, fy, m),
         1 => ui.ix.pointerDown(fx, fy, @intFromFloat(a), m),
@@ -502,6 +547,9 @@ fn onKey(ctx: ?*anyopaque, code: u32, mods_raw: u32, down: u32, repeat: u32, cha
     const ui = uiOf(hv) orelse return 0;
     const m = mods(mods_raw);
     defer if (native) |n| n.requestFrame(hv.view);
+    if (hv.presenter) |p| if (p.scene_key) |send| {
+        if (send(ui, code, mods_raw, down, raw)) return 1;
+    };
     if (namedKey(code, std.mem.span(raw))) |k| {
         if (down != 0) ui.ix.keyDown(k, m) else ui.ix.keyUp(k, m);
         return 1;
@@ -565,7 +613,7 @@ fn onFrame(ctx: ?*anyopaque, t: f64) callconv(.c) void {
         hv.force = true;
     }
     if (!hv.configured) {
-        configurePresent(hv, ui, n);
+        if (hv.presenter == null) configurePresent(hv, ui, n);
         hv.configured = true;
     }
     ui.tick(now() - hv.start);
@@ -577,13 +625,17 @@ fn onFrame(ctx: ?*anyopaque, t: f64) callconv(.c) void {
         if (hv.capture_requested) {
             hv.capture_requested = false;
             if (hv.capture) |c| gpa.free(c);
-            hv.capture = hv.renderer.readPixels(gpa) catch null;
+            hv.capture = if (hv.presenter != null) null else hv.renderer.readPixels(gpa) catch null;
             hv.capture_w = hv.px_w;
             hv.capture_h = hv.px_h;
         }
     }
     if (hv.a11y_active and ui.doc.version != hv.a11y_version and now() - hv.a11y_time > 0.1) pushA11y(hv, ui);
-    if (ui.wantsFrames()) n.requestFrame(hv.view);
+    var animate = false;
+    if (hv.presenter) |p| if (p.scene_frame) |frame| {
+        animate = frame(now(), w, h, scale);
+    };
+    if (animate or ui.wantsFrames()) n.requestFrame(hv.view);
 }
 
 fn pushA11y(hv: *View, ui: *ui_mod.Ui) void {
@@ -641,6 +693,11 @@ fn configurePresent(hv: *View, ui: *ui_mod.Ui, n: Native) void {
 }
 
 fn render(hv: *View, ui: *ui_mod.Ui) !void {
+    if (hv.presenter) |p| {
+        try p.draw(ui, hv.px_w, hv.px_h, hv.scale);
+        hv.frames += 1;
+        return;
+    }
     const api = dawn_api.?;
     try hv.renderer.render(&ui.dl, hv.px_w, hv.px_h, hv.scale);
     if (hv.present_path == .composition) return renderComposited(hv);

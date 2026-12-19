@@ -1,0 +1,29 @@
+// Stage one browser-only devkit. No native runtime downloads or publication.
+import { build } from 'esbuild'
+import { stageHopCatalog } from '../../../../templates/hop-catalog.mjs'
+import { cpSync, mkdirSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { builtinModules } from 'node:module'
+process.chdir(import.meta.dirname)
+const out = resolve(process.env.SPARK_BROWSER_OUT || '../../../dist/api/hop')
+mkdirSync(out, { recursive: true })
+stageHopCatalog(out)
+cpSync('../../ui-core/zig-out/browser', out, { recursive: true })
+cpSync('../../sdks/hop/starter', out + '/starter', { recursive: true })
+for (const name of ['index', 'thumper', 'thunder'])
+  cpSync('../../sdks/hop/' + name + '.ts', out + '/' + name + '.ts')
+await build({
+  absWorkingDir: import.meta.dirname,
+  entryPoints: {
+    compiler: 'compiler-worker.js',
+    guest: 'guest-worker.js',
+    runtime: 'runtime.js',
+  },
+  bundle: true,
+  // Bundled workers also run inside opaque preview frames as classic blob scripts.
+  define: { 'import.meta.url': 'self.location.href' },
+  format: 'esm',
+  platform: 'browser',
+  outdir: out,
+  external: [...builtinModules, 'node:*'],
+})

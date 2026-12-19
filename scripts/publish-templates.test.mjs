@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import {
 	parseHutchPragma,
+	compareTemplates,
 	assertRepositoryTemplateConfig,
 	pinPublishedTemplateConfig,
 	publishTemplates,
@@ -229,9 +230,16 @@ test("dry-run pins only staged Hutch configs and preserves repository inputs", a
 
 	assert.equal(catalog.revision, checkedOutHead);
 	assert.notEqual(catalog.revision, spoofedRevision);
-	assert.equal(catalog.templates.length, 34);
+	const spark = catalog.templates.filter(t => t.mainProcess === "spark");
+	assert.equal(catalog.templates[0].id, "spark-hello-world");
+	assert.equal(catalog.templates[0].name, "Hello Spark");
+	assert.match(catalog.templates[0].description, /counter/);
+	assert.ok(spark.every(t => t.name.includes("Spark")));
+	assert.deepEqual(spark.filter(t => t.id !== "spark-clouds").map(t => t.id).sort(),
+		catalog.templates.filter(t => t.mainProcess !== "spark").map(t => "spark-" + t.id).sort());
+	assert.equal(catalog.templates.length, 69);
 	const javascriptTemplates = catalog.templates.filter(
-		({ mainProcess }) => !["zig", "rust", "go", "odin"].includes(mainProcess),
+		({ mainProcess }) => !["spark", "zig", "rust", "go", "odin"].includes(mainProcess),
 	);
 	assert.equal(javascriptTemplates.length, 25);
 	for (const { id, mainProcess } of javascriptTemplates) {
@@ -306,4 +314,11 @@ test("dry-run pins only staged Hutch configs and preserves repository inputs", a
 			/(?:^|[{,]\s*)(?:electrobun|["']electrobun["'])\s*:/s,
 		);
 	}
+});
+
+test("new apps start with Hello Spark and retain every legacy template", () => {
+	assert.deepEqual(
+		["angular", "hello-world", "spark-angular", "spark-hello-world"].sort(compareTemplates),
+		["spark-hello-world", "spark-angular", "angular", "hello-world"],
+	);
 });

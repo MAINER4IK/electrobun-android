@@ -225,9 +225,23 @@ export function parseElf(input: ArrayBufferView): ElfInfo {
 	return info;
 }
 
+/** ELF `e_machine` values for Android ABIs that carry 64-bit native code. */
+const ANDROID_ABI_MACHINES = {
+	"arm64-v8a": 183,
+	x86_64: 62,
+} as const;
+
+/** True when the object is a 64-bit shared library for the requested Android ABI. */
+export function isAndroidSharedLibraryForAbi(
+	info: ElfInfo,
+	abi: keyof typeof ANDROID_ABI_MACHINES,
+): boolean {
+	return info.bits === 64 && info.typeId === ET_DYN && info.machineId === ANDROID_ABI_MACHINES[abi];
+}
+
 /** True when the object is a 64-bit AArch64 shared library. */
 export function isAndroidArm64SharedLibrary(info: ElfInfo): boolean {
-	return info.bits === 64 && info.typeId === ET_DYN && info.machineId === 183;
+	return isAndroidSharedLibraryForAbi(info, "arm64-v8a");
 }
 
 function readString(data: Buffer, section: SectionHeader, index: number, label: string): string {

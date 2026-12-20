@@ -55,7 +55,15 @@ import { Installation } from "./core/Installation";
 import { bridge, hasFFI } from "./proc/native";
 import { IS_ANDROID } from "../../shared/platform";
 import { Android } from "./core/Android";
-export type { AndroidInvokeOptions, AndroidDocument, AndroidPickerOptions } from "./core/Android";
+export type {
+	AndroidDocument,
+	AndroidInvokeOptions,
+	AndroidPickerOptions,
+	AndroidUpdateInstallOptions,
+	AndroidUpdateRequireUserAction,
+	AndroidUpdateState,
+	AndroidUpdateStatus,
+} from "./core/Android";
 
 // Carrot boot state — populated from __bunnyCarrotBootstrap injected by Bunny Ears
 let _carrotManifest: Record<string, unknown> | null = null;

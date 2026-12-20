@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { isAndroidArm64SharedLibrary, parseElf, ElfError } from "../android/elf.js";
+import {
+	isAndroidArm64SharedLibrary,
+	isAndroidSharedLibraryForAbi,
+	parseElf,
+	ElfError,
+} from "../android/elf.js";
 import { createElf64 } from "./helpers.js";
 
 describe("parseElf", () => {
@@ -53,11 +58,14 @@ describe("parseElf", () => {
 		expect(() => parseElf(data.subarray(0, data.length - 32))).toThrow(ElfError);
 	});
 
-	test("reports a foreign architecture without claiming it is Android", () => {
+	test("accepts x86_64 shared objects for x86_64 and rejects them for arm64", () => {
 		const elf = parseElf(createElf64({ machine: 62 }));
 
 		expect(elf.machine).toBe("x86_64");
 		expect(isAndroidArm64SharedLibrary(elf)).toBe(false);
+		expect(isAndroidSharedLibraryForAbi(elf, "x86_64")).toBe(true);
+		expect(isAndroidSharedLibraryForAbi(elf, "arm64-v8a")).toBe(false);
+		expect(isAndroidSharedLibraryForAbi(parseElf(createElf64({ machine: 40 })), "x86_64")).toBe(false);
 	});
 
 	test("reports non-shared-object types", () => {

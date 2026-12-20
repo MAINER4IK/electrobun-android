@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { MobileBuildError } from "../types.js";
+import { ANDROID_MIN_COMPILE_SDK, MobileBuildError } from "../types.js";
 import type { CommandRunner } from "../exec.js";
 
 export interface AndroidPlatform {
@@ -396,13 +396,15 @@ export function resolveAndroidToolchain(
 		);
 	}
 
-	const targetPlatform =
-		sdk.platforms.find((candidate) => candidate.api >= options.targetSdk) ?? sdk.platforms[0];
+	// Generated projects compile against at least API 31 so the updater can call
+	// PackageInstaller.SessionParams.setRequireUserAction; targetSdk is separate.
+	const compileSdk = Math.max(options.targetSdk, ANDROID_MIN_COMPILE_SDK);
+	const targetPlatform = sdk.platforms.find((candidate) => candidate.api >= compileSdk);
 	if (!targetPlatform) {
 		throw new MobileBuildError(
 			"missing-sdk",
-			`No Android platform is installed under ${sdk.root}/platforms.`,
-			[`Install one with: sdkmanager "platforms;android-${options.targetSdk}"`],
+			`No Android platform (android-${compileSdk} or newer) is installed under ${sdk.root}/platforms.`,
+			[`Install one with: sdkmanager "platforms;android-${compileSdk}"`],
 		);
 	}
 

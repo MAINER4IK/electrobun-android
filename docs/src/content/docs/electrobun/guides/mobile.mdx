@@ -30,12 +30,13 @@ build exactly as before.
 - `.github/workflows/android.yml` mirrors those commands, but the hosted jobs
   have not run on GitHub yet. Treat CI and [physical-device CI](#continuous-integration)
   as unverified until the first green run.
-- The Zig `libElectrobunCore` is compiled for Android arm64, verified, packaged
-  into `lib/arm64-v8a/`, and loaded by the Bun main process with `bun:ffi`. On
-  the device it currently covers installation identity, Insights and error
-  plumbing; the window, webview and transport exports still need the desktop
-  native wrapper. The request path to the app remains the Kotlin loopback
-  transport. See [Native core](#native-core-libelectrobuncorso).
+- The Zig `libElectrobunCore` is compiled for Android `arm64-v8a` or x86_64,
+  matching the Bun runtime, verified, packaged into `lib/<abi>/`, and loaded by
+  the Bun main process with `bun:ffi`. On the physical device it currently
+  covers installation identity, Insights and error plumbing; the window, webview
+  and transport exports still need the desktop native wrapper. The request path
+  to the app remains the Kotlin loopback transport. See
+  [Native core](#native-core-libelectrobuncorso).
 </Aside>
 
 ## Quick start
@@ -173,8 +174,9 @@ WebView ── window.electrobun.mobile ──► Kotlin host ── TCP 127.0.0
         ◄── __electrobunMobileResolve ──        ◄── newline JSON ──
 ```
 
-- The packaged runtime is `lib/arm64-v8a/libbun.so`, because Android only
-  executes binaries from `applicationInfo.nativeLibraryDir`.
+- The packaged runtime is `lib/<abi>/libbun.so` (`arm64-v8a` or `x86_64`,
+  matching the Bundled Bun binary), because Android only executes binaries from
+  `applicationInfo.nativeLibraryDir`.
 - `Bun.build` bundles the app entrypoint to `assets/bun/main.js`; the host copies
   it to `filesDir/electrobun/main.js` and starts it with
   `ELECTROBUN_ANDROID_PORT`.
@@ -188,6 +190,7 @@ WebView ── window.electrobun.mobile ──► Kotlin host ── TCP 127.0.0
 build: {
   bun: { entrypoint: "src/bun/index.ts" },
   android: {
+    // abis: ["x86_64"],
     // bun: { binary: "vendor/bun-android-arm64" },
   },
 },
@@ -197,14 +200,18 @@ Android inherits the declared `build.bun` entrypoint and bundler options.
 Keep `build.android.bun` for Android overrides such as the runtime binary.
 Set `build.android.bun: false` for an APK that runs only the WebView.
 
-The resolver refuses a non-ARM64 ELF, so a Linux ARM64 `bun` cannot be silently
-packaged as Android support.
+The resolver refuses a non-Android or foreign-architecture ELF, so a Linux
+`x64` or `arm64` `bun` cannot be silently packaged as Android support. The
+packaged ABI is read from the ELF machine (`arm64-v8a` or `x86_64`) and must be
+listed in `build.android.abis`.
 
 ### Getting the Bun runtime
 
-Download Bun's official Android arm64 build and place it at
-`<buildFolder>/mobile/runtime/arm64-v8a/bun`, or point
-`ELECTROBUN_BUN_ANDROID` / `build.android.bun.binary` at it:
+Download Bun's official Android build and place it at
+`<buildFolder>/mobile/runtime/<abi>/bun`, or point
+`ELECTROBUN_BUN_ANDROID` / `build.android.bun.binary` at it.
+
+For `arm64-v8a`:
 
 ```bash
 curl -L -o bun-android.zip \
@@ -214,22 +221,40 @@ mkdir -p build/mobile/runtime/arm64-v8a
 cp bun-linux-aarch64-android/bun build/mobile/runtime/arm64-v8a/bun
 ```
 
+For x86_64, set `abis: ["x86_64"]` in `build.android` and use
+`bun-linux-x64-android.zip` (or `bun-linux-x64-android-baseline.zip` for older
+x86_64 CPUs without newer ISA extensions):
+
+```bash
+curl -L -o bun-android-x64.zip \
+  https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64-android.zip
+unzip bun-android-x64.zip
+mkdir -p build/mobile/runtime/x86_64
+cp bun-linux-x64-android/bun build/mobile/runtime/x86_64/bun
+```
+
+Use the baseline archive with the same layout if you need the baseline build.
+`ELECTROBUN_BUN_ANDROID` and `build.android.bun.binary` can also point directly
+at either x86_64 binary.
+
 ## Native core (libElectrobunCore.so)
 
 The Android build compiles the same Zig core desktop uses (`package/src/core`)
-for `aarch64-linux-android.<minSdk>` in `ReleaseSafe`. Zig has no Android libc
-built in, so `build.zig` generates the libc configuration Zig needs from the
-NDK: `include_dir`, `sys_include_dir`, and the API-level `crt_dir` and `cc_dir`.
-No native-core behaviour is reimplemented for Android.
+for `aarch64-linux-android.<minSdk>` (`arm64-v8a`) or
+`x86_64-linux-android.<minSdk>` (`x86_64`) in `ReleaseSafe`. Zig has no Android
+libc built in, so `build.zig` generates the libc configuration Zig needs from
+the NDK: `include_dir`, `sys_include_dir`, and the API-level `crt_dir` and
+`cc_dir`. No native-core behaviour is reimplemented for Android.
 
 The library is built and packaged when the Android build includes Bun, because
 the Bun main process is its only consumer on the device. A view-only APK needs
 neither Zig nor an NDK.
 
-- **ABI**: `arm64-v8a`. Bun's official Android runtime is arm64 only, so
-  `build.android.bun` requires `"arm64-v8a"` in `build.android.abis`; the config
-  is rejected otherwise.
-- **Location in the APK**: `lib/arm64-v8a/libElectrobunCore.so`, next to
+- **ABI**: `arm64-v8a` or `x86_64`, matching the ELF machine of the configured
+  Bun binary. `build.android.bun` requires that ABI in `build.android.abis`; the
+  config is rejected otherwise. One native ABI is packaged per build, and only
+  `libbun.so` plus `libElectrobunCore.so` for that ABI are shipped.
+- **Location in the APK**: `lib/<abi>/libElectrobunCore.so`, next to
   `libbun.so`. Android extracts both into
   `applicationInfo.nativeLibraryDir`, the only directory Bun may `dlopen` from.
 - **Metadata**: `build/mobile/android/electrobun-mobile.json` records the
@@ -247,16 +272,17 @@ and `libc.so`; one installed with `sdkmanager "ndk;28.2.13676358"` is enough.
 
 ### Build-time verification
 
-Packaging stops if the built object is not a 64-bit AArch64 shared library, has
-no dynamic section, lacks an exported symbol the Android bridge calls
+Packaging stops if the built object is not a 64-bit shared library for the
+selected ABI (AArch64 or x86_64), has no dynamic section, lacks an exported
+symbol the Android bridge calls
 (`installationConfigure`, `getInstallationId`, `freeCoreString`,
 `insightsConfigure`, `insightsTrack`, `insightsSetEnabled`, `insightsGetState`,
 `insightsFlush`, `insightsShutdown`, `electrobun_core_last_error`), does not
 depend on `libc.so`, or declares a SONAME other than `libElectrobunCore.so`.
 
 `android build` validates the finished APK/AAB too: a Bun build without
-`lib/arm64-v8a/libElectrobunCore.so` (or `libbun.so`, or
-`assets/bun/main.js`) fails as `validation-failed`.
+`lib/<abi>/libElectrobunCore.so` (or `libbun.so`, or `assets/bun/main.js`) for
+the configured Bun runtime ABI fails as `validation-failed`.
 
 ### Device check
 
@@ -380,6 +406,7 @@ to Kotlin as `host-request` frames and is answered with `host-response` frames.
 | `Screen` | One physical display: `getPrimaryDisplay`, `getAllDisplays` (one entry) and `getCursorScreenPoint` (`{x: 0, y: 0}`, no pointer on touch devices); `captureRegion` returns `null` |
 | `Session` | Synchronous reads use a Bun mirror keyed by partition. Android uses a shared WebView `CookieManager`. Cookies set by a page or persisted across a Bun restart can be missing from the mirror. |
 | `BuildConfig` / `Installation` | Package metadata from `ELECTROBUN_ANDROID_*` environment variables; the installation id is owned by the native core |
+| `Android.updater` | Native `PackageInstaller` in-app updates: `status()`, `install()`, `openInstallSettings()`, `onStatus()`; requires a Bun main process and `build.android.capabilities` grants |
 | `Utils.openExternal` / `openPath` | Android `ACTION_VIEW`; `content://` URIs open directly, app-private files are exposed through the generated `ElectrobunFileProvider`, directories and other paths return `false` |
 | `Utils.clipboard*` | Text and image reads use a Bun snapshot of the system `ClipboardManager`. Android can restrict clipboard reads while the app is unfocused. Image writes use a cache file exposed through FileProvider. |
 | `Utils.openFileDialog` | Opens the system document picker. It defaults to choosing files and accepts MIME types or file extensions as filters. Request directory mode explicitly to get a tree `content://` URI. Readable selected files are copied into app cache, while a failed copy can leave the original URI. Cancellation returns an empty list. Picker launch and concurrency errors reject the promise. |
@@ -405,8 +432,9 @@ new Electroview({ rpc });
 Not implemented (predictable errors or explicit `false`): tray, application and
 context menus, dock APIs, global shortcuts, window geometry and manipulation
 (position, size, frame, always-on-top, minimize/maximize/restore), screen capture,
-WGPU/GPU windows, the updater, `Socket` WebSocket transport, and cross-app file
-paths. Unsupported window controls return `false`; `Screen` reports one display
+WGPU/GPU windows, the desktop `Updater` API, `Socket` WebSocket transport, and
+cross-app file paths. Android has its own native updater under
+`Android.updater`. Unsupported window controls return `false`; `Screen` reports one display
 and a `{x: 0, y: 0}` cursor. `Utils.paths` uses the app-private Android layout
 (`home`/`appData` = `filesDir`, `cache`/`temp` = `cacheDir`, `config` and `logs`
 under `filesDir`).
@@ -461,22 +489,29 @@ Defaults keep existing projects working:
 | `android.backend` | `"auto"` |
 | `android.format` | `"apk"` |
 
-The generated manifest always adds `INTERNET`, `ACCESS_NETWORK_STATE`, `VIBRATE`
-and `POST_NOTIFICATIONS` on top of the configured permissions; the WebView needs
-network access and the host reports device/network state and notifications.
+The generated manifest always adds `INTERNET`, `ACCESS_NETWORK_STATE`, `VIBRATE`,
+`POST_NOTIFICATIONS`, `REQUEST_INSTALL_PACKAGES` and
+`UPDATE_PACKAGES_WITHOUT_USER_ACTION` on top of the configured permissions; the
+WebView needs network access, the host reports device/network state and
+notifications, and the built-in updater uses the installer permissions. The
+manifest also registers the updater's non-exported install-status receiver.
 
 `targetSdk` defaults to `36`: Google Play requires new apps and updates to
 target Android 16 (API 36) for submissions after August 2026. Lower it only for
-private or sideloaded builds, and install a matching SDK platform.
+private or sideloaded builds, and install a matching SDK platform. Generated
+projects always compile with at least `compileSdk = 31` for the updater's
+`setRequireUserAction` API; `targetSdk` in the manifest stays at your configured
+value.
 
 The start document is the HTML destination in `build.copy` that matches the
 start view (`views/<view>/index.html`). Override the view with
 `build.android.startView` or `--view=<name>`.
 
 An Android build that includes Bun bundles its entrypoint to
-`assets/bun/main.js`. The runtime is packaged as `libbun.so`, and the
-native core is compiled and packaged too. It therefore requires Zig 0.17+ and an
-NDK, and it requires `"arm64-v8a"` in `build.android.abis`.
+`assets/bun/main.js`. The runtime is packaged as `lib/<abi>/libbun.so`, and the
+native core is compiled and packaged for the same ABI too. It therefore requires
+Zig 0.17+ and an NDK, and it requires the Bun runtime ABI (`arm64-v8a` or
+`x86_64`) in `build.android.abis`.
 
 ## CLI
 
@@ -678,13 +713,13 @@ These are known gaps, not silently-emulated desktop APIs:
   the change, and CSS always swaps in place. Without an accepting boundary, or
   when a module is added or removed, the renderer reloads and page state resets.
   A config, icon or splash change rebuilds and reinstalls the APK.
-- **Host-owned channels only**: `app.*`, `clipboard.*`, `system.share` and
+- **Host-owned channels and updater**: `app.*`, `clipboard.*`, `system.share` and
   `permissions.request` are implemented natively. The real main-process SDK adds
   `Screen`, `Session`, `BuildConfig`/`Installation`, Insights, notifications,
-  clipboard images, `openPath`/`openFileDialog` and webview/window events on top
-  of those channels. Trays, menus, window geometry, GPU windows, screen capture
-  and the updater remain absent; a channel that needs them must be implemented in
-  the Bun main process and forwarded.
+  clipboard images, `openPath`/`openFileDialog`, `Android.updater` and
+  webview/window events on top of those channels. Trays, menus, window geometry,
+  GPU windows, screen capture and the desktop `Updater` remain absent; a channel
+  that needs them must be implemented in the Bun main process and forwarded.
 - **Session cookies are mirrored**: `Session.cookies` reads and writes an
   in-memory partition mirror and flushes writes to the WebView `CookieManager`.
   Cookies set directly by page JavaScript are not visible to the synchronous
@@ -694,9 +729,10 @@ These are known gaps, not silently-emulated desktop APIs:
   instances retarget the single system WebView instead of opening native
   windows. Partitions share that WebView's `CookieManager`; there is no
   per-partition browser profile.
-- **One ABI at a time**: the packaged Bun runtime and native core are
-  arm64-v8a. The config keeps an ABI list for future targets, but a device
-  without arm64 support cannot run the Bun main process.
+- **One ABI at a time**: the packaged Bun runtime and native core are built for
+  one ABI, `arm64-v8a` or `x86_64`, selected from the Bun binary. A device must
+  support that ABI to run the Bun main process; build a separate APK/AAB with
+  the other Bun runtime for the other architecture.
 - **Debug keystore stays stable** at `build/mobile/debug.keystore` so
   `adb install -r` can update an installed debug app. Deleting it makes the new
   APK un-installable over the old one.
@@ -707,8 +743,8 @@ These are known gaps, not silently-emulated desktop APIs:
   install the named SDK package or set `ANDROID_HOME`, `JAVA_HOME`,
   `KOTLIN_HOME`, `ELECTROBUN_ZIG`, or `ANDROID_NDK_HOME`.
 - **`invalid-config`**: the message names the field. Common causes are an
-  unknown start view, no HTML in `build.copy`, an absolute icon path, or
-  `build.android.bun` without `"arm64-v8a"` in `build.android.abis`.
+  unknown start view, no HTML in `build.copy`, an absolute icon path, or a
+  `build.android.bun` binary whose ABI is not listed in `build.android.abis`.
 - **`validation-failed`**: the build finished but the artifact did not contain
   the manifest, dex, resources or web payload, the Bun runtime, the native core,
   or the package id / SDK levels did not match the configuration.

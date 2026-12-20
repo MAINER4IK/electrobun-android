@@ -46,8 +46,8 @@ function artifactEntries(config = resolvedAndroidConfig(tempDir("apk-config"))):
 	};
 }
 
-/** Bun configuration on disk, including an ARM64 runtime header. */
-function bunRuntimeConfig(root: string) {
+/** Bun configuration on disk, including an ABI runtime header. */
+function bunRuntimeConfig(root: string, abi: "arm64-v8a" | "x86_64" = "arm64-v8a") {
 	const entrypoint = join(root, "src", "bun", "index.ts");
 	mkdirSync(dirname(entrypoint), { recursive: true });
 	writeFileSync(
@@ -55,8 +55,8 @@ function bunRuntimeConfig(root: string) {
 		`import { BrowserWindow } from "electrobun/main";\nnew BrowserWindow({ url: "views://mainview/index.html" });\n`,
 	);
 	const binary = join(root, "bun");
-	writeFakeAndroidBun(binary);
-	return { entrypoint, binary, aliases: {}, label: "bun" };
+	writeFakeAndroidBun(binary, abi === "arm64-v8a" ? 183 : 62);
+	return { entrypoint, binary, abi, aliases: {}, label: "bun" };
 }
 
 const SIGNED_VERIFY = `Verifies
@@ -225,6 +225,59 @@ describe("validateApkArtifact", () => {
 		expect(
 			complete.details.some((detail) =>
 				detail.includes("native core: lib/arm64-v8a/libElectrobunCore.so"),
+			),
+		).toBe(true);
+	});
+
+	test("validates x86_64 runtime and core entries for an x86_64 Bun config", () => {
+		const root = tempDir("apk-core-x64");
+		const config = resolvedAndroidConfig(
+			root,
+			{},
+			{ abis: ["x86_64"], bun: bunRuntimeConfig(root, "x86_64") },
+		);
+		const entries: Record<string, string> = {
+			...artifactEntries(config),
+			"lib/x86_64/libbun.so": "elf",
+			"assets/bun/main.js": "main",
+		};
+		const file = join(tempDir("apk-core-x64-file"), "app.apk");
+		createZipFile(file, entries);
+
+		const missing = validateApkArtifact({
+			file,
+			config,
+			runner: apkRunner(),
+			aapt2: "aapt2",
+			apksigner: "apksigner",
+			requireSignature: true,
+		});
+		expect(missing.valid).toBe(false);
+		expect(
+			missing.details.some((detail) =>
+				detail.includes("missing native core: lib/x86_64/libElectrobunCore.so"),
+			),
+		).toBe(true);
+
+		entries["lib/x86_64/libElectrobunCore.so"] = "elf";
+		createZipFile(file, entries);
+		const complete = validateApkArtifact({
+			file,
+			config,
+			runner: apkRunner(),
+			aapt2: "aapt2",
+			apksigner: "apksigner",
+			requireSignature: true,
+		});
+		expect(complete.valid).toBe(true);
+		expect(
+			complete.details.some((detail) =>
+				detail.includes("bun runtime: lib/x86_64/libbun.so"),
+			),
+		).toBe(true);
+		expect(
+			complete.details.some((detail) =>
+				detail.includes("native core: lib/x86_64/libElectrobunCore.so"),
 			),
 		).toBe(true);
 	});
@@ -552,6 +605,67 @@ describe("generateAndroidProject", () => {
 		);
 	});
 
+	test("generates the updater plugin, install permissions and API 31 compile floor", async () => {
+		const root = tempDir("generate-updater");
+		writeDemoProject(root);
+		const config = resolvedAndroidConfig(root);
+		config.android!.targetSdk = 30;
+
+		const project = await generateAndroidProject(config);
+		const manifest = readFileSync(project.manifestPath, "utf8");
+		expect(manifest).toContain('android:name="android.permission.REQUEST_INSTALL_PACKAGES"');
+		expect(manifest).toContain(
+			'android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"',
+		);
+		expect(manifest).toContain('android:name=".ElectrobunPackageInstallReceiver"');
+		expect(manifest).toContain('android:targetSdkVersion="30"');
+		expect(manifest).toContain('android:minSdkVersion="24"');
+
+		const gradle = readFileSync(
+			join(project.projectDir, "app", "build.gradle.kts"),
+			"utf8",
+		);
+		expect(gradle).toContain("compileSdk = 31");
+		expect(gradle).toContain("targetSdk = 30");
+		expect(gradle).toContain("minSdk = 24");
+
+		const kotlinDir = join(
+			project.projectDir,
+			"app",
+			"src",
+			"main",
+			"kotlin",
+			"com",
+			"example",
+			"demo",
+		);
+		const plugins = readFileSync(join(kotlinDir, "ElectrobunPlugins.kt"), "utf8");
+		expect(plugins).toContain('val updater = ElectrobunUpdaterPlugin(context("updater"))');
+		expect(plugins).toContain('plugins["updater"] = updater');
+
+		const updater = readFileSync(join(kotlinDir, "ElectrobunUpdaterPlugin.kt"), "utf8");
+		expect(updater).toContain("package com.example.demo");
+		expect(updater).toContain("PackageInstaller.SessionParams(");
+		expect(updater).toContain("MODE_FULL_INSTALL");
+		expect(updater).toContain("params.setSize(size)");
+		expect(updater).toContain("params.setRequireUserAction(requireUserActionValue(requireAction))");
+		expect(updater).toContain("USER_ACTION_UNSPECIFIED");
+		expect(updater).toContain("USER_ACTION_REQUIRED");
+		expect(updater).toContain("USER_ACTION_NOT_REQUIRED");
+		expect(updater).toContain("STATUS_PENDING_USER_ACTION");
+		expect(updater).toContain("Intent.EXTRA_INTENT");
+		expect(updater).toContain("PendingIntent.FLAG_MUTABLE");
+		expect(updater).toContain("Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES");
+		expect(updater).toContain('openWrite("base.apk", 0, size)');
+		expect(updater).toContain("session.fsync(output)");
+		expect(updater).toContain("session.commit(");
+		expect(updater).toContain("SharedPreferences");
+		expect(updater).toContain("requireContentUri");
+		expect(updater).toContain("appContext.filesDir");
+		expect(updater).toContain("appContext.cacheDir");
+		expect(updater).toContain('"pending-user-action"');
+	});
+
 	test("packages the verified native core beside the Bun runtime", async () => {
 		const root = tempDir("native-core-project");
 		writeDemoProject(root);
@@ -633,6 +747,76 @@ describe("generateAndroidProject", () => {
 		expect(runtime).toContain('"com.example.demo"');
 		expect(runtime).toContain('libElectrobunCore.so');
 		expect(androidChannel(config)).toBe("dev");
+	});
+
+	test("packages the x86_64 native core beside the x86_64 Bun runtime", async () => {
+		const root = tempDir("native-core-x64-project");
+		writeDemoProject(root);
+		const config = resolvedAndroidConfig(
+			root,
+			{},
+			{ abis: ["x86_64"], bun: bunRuntimeConfig(root, "x86_64") },
+		);
+		const zig = join(root, "zig.exe");
+		writeFileSync(zig, "");
+		const ndk = writeFakeAndroidNdk(join(root, "ndk"));
+		const runner = createHandledRunner((_file, args) => {
+			const prefixIndex = args.indexOf("--prefix");
+			const prefix = prefixIndex >= 0 ? args[prefixIndex + 1] : undefined;
+			if (prefix) {
+				mkdirSync(join(prefix, "lib"), { recursive: true });
+				writeFileSync(
+					join(prefix, "lib", "libElectrobunCore.so"),
+					createElf64({
+						machine: 62,
+						needed: ["libc.so", "libdl.so"],
+						soname: "libElectrobunCore.so",
+					}),
+				);
+			}
+			return { code: 0, stdout: "installed libElectrobunCore.so" };
+		});
+
+		const project = await generateAndroidProject(config, { runner, zig, ndk });
+
+		const abiDir = join(
+			project.projectDir,
+			"app",
+			"src",
+			"main",
+			"jniLibs",
+			"x86_64",
+		);
+		expect(existsSync(join(abiDir, "libbun.so"))).toBe(true);
+		expect(existsSync(join(abiDir, "libElectrobunCore.so"))).toBe(true);
+		expect(project.nativeCore?.abi).toBe("x86_64");
+		const metadata = JSON.parse(
+			readFileSync(join(project.projectDir, "electrobun-mobile.json"), "utf8"),
+		) as {
+			bun?: { abi: string };
+			nativeCore?: { abi: string; target: string };
+		};
+		expect(metadata.bun?.abi).toBe("x86_64");
+		expect(metadata.nativeCore).toMatchObject({
+			abi: "x86_64",
+			target: "x86_64-linux-android.24",
+		});
+
+		const runtime = readFileSync(
+			join(
+				project.projectDir,
+				"app",
+				"src",
+				"main",
+				"kotlin",
+				"com",
+				"example",
+				"demo",
+				"BunRuntime.kt",
+			),
+			"utf8",
+		);
+		expect(runtime).toContain('env["ELECTROBUN_ANDROID_ABI"] = "x86_64"');
 	});
 
 	// Real APK build: opt-in because it needs a local Android SDK + Kotlin.

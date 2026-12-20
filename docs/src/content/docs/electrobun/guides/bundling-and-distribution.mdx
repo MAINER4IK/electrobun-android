@@ -55,8 +55,9 @@ bun package/src/mobile/cli.ts android build --aab --mode=release --backend=gradl
   it is build output and is rewritten on every build.
 - Debug builds use a stable debug keystore; release signing uses
   `build.android.signing` or `ELECTROBUN_ANDROID_*` variables.
-- Desktop update manifests, delta patches, installers and the updater do not
-  apply to Android. Distribute the AAB through Google Play or sideload the APK.
+- Desktop update manifests, delta patches, installers and the desktop updater
+  do not apply to Android. In-app APK updates use `Android.updater`; otherwise
+  distribute the AAB through Google Play or sideload the APK.
 
 See [Mobile (Android)](/electrobun/guides/mobile/) for backends, signing,
 validation and CI.

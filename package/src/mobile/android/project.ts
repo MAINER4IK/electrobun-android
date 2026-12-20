@@ -3,15 +3,19 @@ import { createHash } from "node:crypto";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { renderAndroidPlugins } from "./native-plugins.js";
 import { renderSafPlugin } from "./saf-plugin.js";
+import { renderUpdaterPlugin } from "./updater-plugin.js";
 import { renderRuntimeLifecycle } from "./runtime-lifecycle.js";
 import { aliasPlugin } from "../runtime/alias-plugin.js";
 import { describeBunBuildError, describeBunBuildMessages } from "../bun-errors.js";
 import { iconAbsolutePath } from "../config.js";
 import { buildMobileAssets } from "../views.js";
-import { MobileBuildError, type ResolvedMobileConfig } from "../types.js";
+import {
+	ANDROID_MIN_COMPILE_SDK,
+	MobileBuildError,
+	type ResolvedMobileConfig,
+} from "../types.js";
 import { sanitizeArtifactName } from "../naming.js";
 import {
-	ANDROID_NATIVE_CORE_ABI,
 	buildAndroidNativeCore,
 	nativeCoreMetadata,
 	stageNativeCoreLibrary,
@@ -60,6 +64,8 @@ export function androidBuildRoot(config: ResolvedMobileConfig, buildFolder = "bu
 export interface BundledBunMainProcess {
 	/** Asset path inside the APK. */
 	entry: string;
+	/** ABI of the packaged Bun runtime and native core. */
+	abi: string;
 	/** Runtime label recorded in build metadata. */
 	version: string;
 	/** Import specifiers that were remapped while bundling. */
@@ -126,6 +132,7 @@ export async function bundleBunMainProcess(input: {
 
 	return {
 		entry: "assets/bun/main.js",
+		abi: bun.abi,
 		version: bun.label,
 		aliases: Object.keys(aliases),
 	};
@@ -188,18 +195,18 @@ export async function generateAndroidProject(
 		});
 		/**
 		 * Android only executes binaries from the app's native library folder, so
-		 * the Bun runtime is packaged as lib/arm64-v8a/libbun.so and started from
-		 * applicationInfo.nativeLibraryDir.
-		 *
-		 * Bun's Android build and the Electrobun core are arm64 only, so the ABI is
-		 * fixed rather than read from the first configured entry.
+		 * the Bun runtime is packaged as lib/<abi>/libbun.so and started from
+		 * applicationInfo.nativeLibraryDir. The ABI comes from the ELF header of
+		 * the checked Bun binary; the native core is compiled for the same ABI.
 		 */
-		mkdirSync(join(jniLibsDir, ANDROID_NATIVE_CORE_ABI), { recursive: true });
-		cpSync(android.bun.binary, join(jniLibsDir, ANDROID_NATIVE_CORE_ABI, "libbun.so"));
+		const bunAbi = android.bun.abi;
+		mkdirSync(join(jniLibsDir, bunAbi), { recursive: true });
+		cpSync(android.bun.binary, join(jniLibsDir, bunAbi, "libbun.so"));
 
 		// Same Zig sources as desktop, compiled for Android with the NDK sysroot.
 		nativeCore = buildAndroidNativeCore({
 			buildRoot: join(mobileRoot, "native-core"),
+			abi: bunAbi,
 			minSdk: android.minSdk,
 			...(options.runner ? { runner: options.runner } : {}),
 			...(options.sdkRoot ? { sdkRoot: options.sdkRoot } : {}),
@@ -240,6 +247,7 @@ export async function generateAndroidProject(
 	writeFileSync(join(kotlinDir, "ElectrobunFileProvider.kt"), renderFileProvider(config));
 	writeFileSync(join(kotlinDir, "ElectrobunPlugins.kt"), renderAndroidPlugins(android));
 	writeFileSync(join(kotlinDir, "ElectrobunSafPlugin.kt"), renderSafPlugin(android.packageId));
+	writeFileSync(join(kotlinDir, "ElectrobunUpdaterPlugin.kt"), renderUpdaterPlugin(android.packageId));
 	writeFileSync(join(kotlinDir, "ElectrobunRuntimeLifecycle.kt"), renderRuntimeLifecycle(android.packageId));
 	for (const [id, plugin] of Object.entries(android.plugins ?? {})) {
 		for (const [index, source] of plugin.sources.entries()) {
@@ -300,6 +308,8 @@ function renderManifest(config: ResolvedMobileConfig): string {
 	permissions.add("android.permission.ACCESS_NETWORK_STATE");
 	permissions.add("android.permission.VIBRATE");
 	permissions.add("android.permission.POST_NOTIFICATIONS");
+	permissions.add("android.permission.REQUEST_INSTALL_PACKAGES");
+	permissions.add("android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION");
 	const permissionLines = [...permissions]
 		.sort()
 		.map((permission) => `    <uses-permission android:name="${permission}" />`)
@@ -350,6 +360,9 @@ ${permissionLines}
             android:authorities="${android.packageId}.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true" />
+        <receiver
+            android:name=".ElectrobunPackageInstallReceiver"
+            android:exported="false" />
     </application>
 </manifest>
 `;
@@ -481,7 +494,7 @@ function renderAppGradle(config: ResolvedMobileConfig): string {
 
 android {
     namespace = "${android.packageId}"
-    compileSdk = ${android.targetSdk}
+    compileSdk = ${Math.max(android.targetSdk, ANDROID_MIN_COMPILE_SDK)}
 ${signing}
     defaultConfig {
         applicationId = "${android.packageId}"
@@ -2704,7 +2717,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * Hosts the app's main process on the real Bun runtime.
  *
  * Android executes app binaries only from the extracted native library folder,
- * so the packaged runtime is \`lib/arm64-v8a/libbun.so\` and starts from
+ * so the packaged runtime is \`lib/<abi>/libbun.so\` and starts from
  * \`applicationInfo.nativeLibraryDir\`. The host and Bun exchange
  * newline-delimited JSON frames over a TCP socket bound to 127.0.0.1.
  *
@@ -2799,6 +2812,7 @@ class BunRuntime(
         val env = builder.environment()
         env["ELECTROBUN_ANDROID_PORT"] = port.toString()
         env["ELECTROBUN_ANDROID_PACKAGE"] = context.packageName
+        env["ELECTROBUN_ANDROID_ABI"] = "${android.bun?.abi ?? "arm64-v8a"}"
         env["ELECTROBUN_ANDROID_CORE_LIB"] = core.absolutePath
         env["ELECTROBUN_ANDROID_STORAGE"] = context.filesDir.absolutePath
         env["ELECTROBUN_ANDROID_APP_ID"] = "${escapeKotlin(android.packageId)}"

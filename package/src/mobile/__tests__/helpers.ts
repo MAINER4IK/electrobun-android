@@ -368,8 +368,8 @@ export function createElf64(options: Elf64FixtureOptions = {}): Uint8Array {
 	]);
 }
 
-/** Writes a fake ARM64 Android Bun binary header accepted by the config resolver. */
-export function writeFakeAndroidBun(binary: string): void {
+/** Writes a fake Android Bun binary header accepted by the config resolver. */
+export function writeFakeAndroidBun(binary: string, machine = 183): void {
 	const data = Buffer.alloc(64);
 	data[0] = 0x7f;
 	data[1] = 0x45;
@@ -378,7 +378,7 @@ export function writeFakeAndroidBun(binary: string): void {
 	data[4] = 2;
 	data[5] = 1;
 	data.writeUInt16LE(2, 16);
-	data.writeUInt16LE(183, 18);
+	data.writeUInt16LE(machine, 18);
 	mkdirSync(dirname(binary), { recursive: true });
 	writeFileSync(binary, Uint8Array.from(data));
 }

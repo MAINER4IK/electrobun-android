@@ -322,6 +322,28 @@ describe("diagnostics parsers", () => {
 		expect(apk.hasNativeCore).toBe(true);
 	});
 
+	test("reports x86_64 ABIs from the packaged layout", () => {
+		const file = join(tempDir("inspect-x64"), "demo-x64.apk");
+		createZipFile(file, {
+			"AndroidManifest.xml": "manifest",
+			"classes.dex": "dex",
+			"resources.arsc": "resources",
+			"assets/www/views/mainview/index.html": "<html></html>",
+			"assets/bun/main.js": "main",
+			"lib/x86_64/libbun.so": "bun",
+			"lib/x86_64/libElectrobunCore.so": "core",
+		});
+		const apk = inspectApk({
+			file,
+			startHtml: "views/mainview/index.html",
+			bun: true,
+			bunAbi: "x86_64",
+		});
+		expect(apk.abis).toEqual(["x86_64"]);
+		expect(apk.hasBunRuntime).toBe(true);
+		expect(apk.hasNativeCore).toBe(true);
+	});
+
 	test("formats a diagnostics report without leaking the keystore", () => {
 		const config = resolvedAndroidConfig(tempDir("diag-config"), {}, {
 			signing: { keystore: "secret/release.jks", keyAlias: "release", storePassword: "pw" },

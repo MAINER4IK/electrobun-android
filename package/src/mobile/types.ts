@@ -26,6 +26,9 @@ export const ANDROID_ABIS: readonly AndroidAbi[] = [
 	"x86",
 ];
 
+/** Android ABIs that can carry the Bun runtime and Electrobun native core. */
+export type AndroidNativeAbi = "arm64-v8a" | "x86_64";
+
 /** How the Android artifact is produced. */
 export type AndroidBackend = "auto" | "toolchain" | "gradle";
 
@@ -33,6 +36,13 @@ export type AndroidBackend = "auto" | "toolchain" | "gradle";
 export type AndroidArtifactFormat = "apk" | "aab";
 
 export const ANDROID_ARTIFACT_FORMATS: readonly AndroidArtifactFormat[] = ["apk", "aab"];
+
+/**
+ * Minimum compile SDK for generated projects. The updater uses
+ * `PackageInstaller.SessionParams.setRequireUserAction`, which was added in
+ * API 31; the manifest's `targetSdk` remains the configured value.
+ */
+export const ANDROID_MIN_COMPILE_SDK = 31;
 
 export type MobileOrientation = "any" | "portrait" | "landscape";
 
@@ -59,8 +69,9 @@ export interface AndroidBunConfig {
 	/** Optional Android override. Defaults to the shared build.bun.entrypoint. */
 	entrypoint?: string;
 	/**
-	 * Path to a Bun Android arm64 binary.
-	 * @default $ELECTROBUN_BUN_ANDROID, else <buildFolder>/mobile/runtime/arm64-v8a/bun
+	 * Path to a Bun Android binary matching a configured ABI (`arm64-v8a` or
+	 * `x86_64`).
+	 * @default $ELECTROBUN_BUN_ANDROID, else <buildFolder>/mobile/runtime/<abi>/bun
 	 */
 	binary?: string;
 	/** Import aliases applied while bundling the main process. */
@@ -179,8 +190,10 @@ export interface ResolvedAndroidConfig {
 export interface ResolvedAndroidBunConfig {
 	/** Absolute path of the bundled entrypoint source. */
 	entrypoint: string;
-	/** Absolute path of the Bun Android arm64 binary. */
+	/** Absolute path of the Bun Android binary. */
 	binary: string;
+	/** ABI encoded in the Bun binary; the native core is compiled for the same ABI. */
+	abi: AndroidNativeAbi;
 	aliases: Record<string, string>;
 	bundler?: Pick<ResolvedView["bundler"], "external" | "define" | "minify" | "sourcemap">;
 	/** Runtime version reported by the binary name/path, for build metadata. */

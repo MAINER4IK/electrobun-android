@@ -348,8 +348,88 @@ the complete artifact names.
 
 ## Android
 
-The updater is desktop-only. Android builds leave it disabled: no `update.json`,
-delta patches or installers are produced, and the updater APIs are absent from
-the mobile SDK surface. Ship updates through Google Play or sideload a new APK,
-bumping `app.version` (and `build.android.versionCode`) before rebuilding with
-the mobile CLI. Managed Deploys upload desktop artifacts only.
+Android does not produce desktop update artifacts: no `update.json`, delta
+patches or installers are built, and the desktop `Updater` API is absent from
+the mobile SDK surface. Managed Deploys upload desktop artifacts only. Ship
+updates through Google Play, sideload a new APK, or use the native in-app
+updater described below.
+
+### In-app updates with `Android.updater`
+
+Android builds with a Bun main process (`build.android.bun`, or the shared
+`build.bun` entrypoint packaged for Android) can install a downloaded APK
+through the platform package installer. Import `Android` from
+`electrobun/main`; it is available under `Android.updater`:
+
+```ts
+import { Android } from "electrobun/main";
+
+const capability = "install";
+const status = await Android.updater.status({ capability });
+if (!status.canRequestPackageInstalls) {
+  await Android.updater.openInstallSettings({ capability });
+  return; // retry after the user allows installs for this app
+}
+
+const stop = Android.updater.onStatus((next) => {
+  console.log(next.state, next.message);
+});
+
+const result = await Android.updater.install({
+  capability,
+  // absolute path inside the app's filesDir/cacheDir, or a content:// URI
+  source: apkPath,
+  // "unspecified" (default), "required", or "not-required" on Android 12+
+  requireUserAction: "required",
+});
+console.log(result.state); // "committed", "pending-user-action", ...
+```
+
+`Android.updater` calls a built-in Kotlin plugin through the capability-gated
+`pluginInvoke` bridge. List every command in `build.android.capabilities`:
+`updater:status`, `updater:install`, and `updater:openInstallSettings`.
+`content://` sources also require the URI authority in the capability's
+`authorities` list (or `"*"`).
+
+`source` must be either an absolute path inside the app's own `filesDir` or
+`cacheDir` (outside paths and symlinks are rejected) or a `content://` URI
+within the capability scope. Content URIs are copied to app cache so the
+package installer receives an exact size; the temporary copy is deleted after
+staging. Only monolithic APKs are supported (`MODE_FULL_INSTALL` with one
+`base.apk`); AABs, split APK sets, and remote URLs are not.
+
+The packet must update the same `packageId`, be signed with the same key as the
+installed app, and normally have a higher `versionCode`. Android downloads and
+signature verification are the application's responsibility: `Android.updater`
+does not fetch an APK and no update server format is built in.
+
+`install()` stages the APK off the main thread and commits a
+`PackageInstaller` session. The generated manifest always declares
+`android.permission.REQUEST_INSTALL_PACKAGES` and
+`android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION` and registers a
+non-exported status `BroadcastReceiver`. `install()` resolves once the session
+is committed; the system callback later reports
+`pending-user-action`, `success`, or `failed` (with a status code and message).
+The latest status is persisted in `SharedPreferences`, returned by `status()`,
+re-emitted on `onStatus()` / plugin attach, and survives app restarts.
+`openInstallSettings()` opens the per-app "install unknown apps" screen on
+Android 8+ (or the security settings screen on older versions).
+
+#### `requireUserAction`
+
+On Android 12 (API 31) and newer the plugin calls
+[`PackageInstaller.SessionParams.setRequireUserAction(int)`](https://developer.android.com/reference/android/content/pm/PackageInstaller.SessionParams#setRequireUserAction(int)):
+
+| Value | API 31+ behavior | Below API 31 |
+| --- | --- | --- |
+| `"unspecified"` (default) | `USER_ACTION_UNSPECIFIED`; with `REQUEST_INSTALL_PACKAGES` it behaves like user action required | omitted; platform default |
+| `"required"` | `USER_ACTION_REQUIRED`; the system asks the user to confirm | rejected |
+| `"not-required"` | `USER_ACTION_NOT_REQUIRED`; asks the platform to skip confirmation only when its target SDK threshold, installer ownership/update rules, and `UPDATE_PACKAGES_WITHOUT_USER_ACTION` permit it | rejected |
+
+Regardless of the requested mode, the plugin always handles
+`STATUS_PENDING_USER_ACTION`: when the platform requests confirmation it
+launches the intent from `Intent.EXTRA_INTENT`. Do not assume `not-required`
+installs silently; the system makes the final decision. Generated projects
+compile against at least `compileSdk = 31` (the configured `targetSdk` is
+unchanged), and the bundled toolchain requires an installed Android platform
+of API 31 or newer.

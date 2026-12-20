@@ -147,6 +147,15 @@ describe("nativeCoreConfigFromEnv", () => {
 		expect(config.storagePath).toBeUndefined();
 	});
 
+	test("maps ELECTROBUN_ANDROID_ABI to the telemetry architecture", () => {
+		expect(
+			nativeCoreConfigFromEnv({ ELECTROBUN_ANDROID_ABI: "arm64-v8a" }).arch,
+		).toBe("arm64");
+		expect(nativeCoreConfigFromEnv({ ELECTROBUN_ANDROID_ABI: "x86_64" }).arch).toBe(
+			"x64",
+		);
+	});
+
 	test("ignores an unknown channel and non-boolean opt-in", () => {
 		const config = nativeCoreConfigFromEnv({
 			ELECTROBUN_ANDROID_CHANNEL: "nightly",

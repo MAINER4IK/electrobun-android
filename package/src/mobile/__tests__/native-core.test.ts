@@ -182,6 +182,57 @@ describe("buildAndroidNativeCore", () => {
 		);
 	});
 
+	test("builds, verifies and stages an x86_64 library", () => {
+		const root = tempDir("core-x64");
+		const input = buildInput(root);
+		const runner = coreRunner({
+			elf: createElf64({
+				machine: 62,
+				needed: ["libc.so", "libdl.so"],
+				soname: ANDROID_NATIVE_CORE_LIBRARY,
+			}),
+		});
+
+		const artifact = buildAndroidNativeCore({ ...input, abi: "x86_64", runner });
+
+		expect(artifact.abi).toBe("x86_64");
+		expect(artifact.target).toBe("x86_64-linux-android.24");
+		expect(runner.commands[0] ?? "").toContain("-Dtarget=x86_64-linux-android.24");
+		const target = stageNativeCoreLibrary(artifact, join(root, "jniLibs"));
+		expect(target).toBe(join(root, "jniLibs", "x86_64", ANDROID_NATIVE_CORE_LIBRARY));
+		expect(existsSync(target)).toBe(true);
+	});
+
+	test("rejects an x86_64 binary for the arm64 target and vice versa", () => {
+		const root = tempDir("core-abi-mismatch");
+		const arm64Elf = createElf64({
+			needed: ["libc.so", "libdl.so"],
+			soname: ANDROID_NATIVE_CORE_LIBRARY,
+		});
+		mkdirSync(join(root, "x64"), { recursive: true });
+		expect(() =>
+			buildAndroidNativeCore({
+				...buildInput(join(root, "x64")),
+				abi: "x86_64",
+				runner: coreRunner({ elf: arm64Elf }),
+			}),
+		).toThrow(/wrong format/);
+
+		const x64Elf = createElf64({
+			machine: 62,
+			needed: ["libc.so", "libdl.so"],
+			soname: ANDROID_NATIVE_CORE_LIBRARY,
+		});
+		mkdirSync(join(root, "arm64"), { recursive: true });
+		expect(() =>
+			buildAndroidNativeCore({
+				...buildInput(join(root, "arm64")),
+				abi: "arm64-v8a",
+				runner: coreRunner({ elf: x64Elf }),
+			}),
+		).toThrow(/wrong format/);
+	});
+
 	test("honours minSdk in the Zig target", () => {
 		const root = tempDir("core-min-sdk");
 		const artifact = buildAndroidNativeCore({

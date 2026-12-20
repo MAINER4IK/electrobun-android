@@ -21,6 +21,43 @@ export interface AndroidPickerOptions {
 	initialUri?: string;
 }
 
+/** Maps to `PackageInstaller.SessionParams.setRequireUserAction` (API 31+). */
+export type AndroidUpdateRequireUserAction = "unspecified" | "required" | "not-required";
+
+export type AndroidUpdateState =
+	| "idle"
+	| "preparing"
+	| "committed"
+	| "pending-user-action"
+	| "success"
+	| "failed";
+
+/** Latest install state persisted by the native Android updater plugin. */
+export interface AndroidUpdateStatus {
+	state: AndroidUpdateState;
+	canRequestPackageInstalls: boolean;
+	packageName: string;
+	requireUserAction?: AndroidUpdateRequireUserAction;
+	/** `PackageInstaller` status code from the install callback, when reported. */
+	statusCode?: number;
+	message?: string;
+	sessionId?: number;
+	timestamp?: number;
+}
+
+export interface AndroidUpdateInstallOptions extends AndroidInvokeOptions {
+	/** App-private absolute APK path (`filesDir`/`cacheDir`) or capability-scoped `content://` URI. */
+	source: string;
+	/** @default "unspecified" */
+	requireUserAction?: AndroidUpdateRequireUserAction;
+}
+
+const UPDATE_REQUIRE_USER_ACTIONS: readonly AndroidUpdateRequireUserAction[] = [
+	"unspecified",
+	"required",
+	"not-required",
+];
+
 const CHUNK = 64 * 1024;
 
 function getBridge() {
@@ -45,6 +82,10 @@ async function invoke<T>(
 
 function saf<T>(command: string, args: Record<string, unknown>, options: AndroidInvokeOptions) {
 	return invoke<T>("saf", command, args, options);
+}
+
+function updater<T>(command: string, args: Record<string, unknown>, options: AndroidInvokeOptions) {
+	return invoke<T>("updater", command, args, options);
 }
 
 function streamCloser(handle: string, { capability, signal }: AndroidInvokeOptions) {
@@ -117,6 +158,33 @@ export const Android = {
 				async close() { await close(); },
 				async abort() { await close(); },
 			});
+		},
+	},
+	updater: {
+		status(options: AndroidInvokeOptions): Promise<AndroidUpdateStatus> {
+			return updater("status", {}, options);
+		},
+		install(input: AndroidUpdateInstallOptions): Promise<AndroidUpdateStatus> {
+			const { source, requireUserAction = "unspecified", ...options } = input;
+			if (typeof source !== "string" || source.trim().length === 0) {
+				throw new TypeError("Android updater install requires a non-empty APK path or content URI");
+			}
+			if (!UPDATE_REQUIRE_USER_ACTIONS.includes(requireUserAction)) {
+				throw new TypeError(
+					'requireUserAction must be "unspecified", "required", or "not-required"',
+				);
+			}
+			return updater(
+				"install",
+				{ source, requireUserAction },
+				{ ...options, timeoutMs: options.timeoutMs ?? 300_000 },
+			);
+		},
+		async openInstallSettings(options: AndroidInvokeOptions): Promise<void> {
+			await updater<boolean>("openInstallSettings", {}, options);
+		},
+		onStatus(callback: (status: AndroidUpdateStatus) => void): () => void {
+			return Android.on<AndroidUpdateStatus>("updater", "status", callback);
 		},
 	},
 };

@@ -177,7 +177,7 @@ export function readDeviceInfo(
  * Rejects a device that cannot run the configured APK before installing it.
  *
  * The ABI check only applies when native libraries are packaged (the Bun
- * runtime and the native core are arm64-v8a).
+ * runtime and the native core share the runtime's ABI).
  */
 export function assertDeviceCompatible(
 	info: AndroidDeviceInfo,
@@ -191,13 +191,14 @@ export function assertDeviceCompatible(
 		);
 	}
 	if (!android.bun) return;
-	if (info.abis.length > 0 && !info.abis.includes("arm64-v8a")) {
+	const abi = android.bun.abi;
+	if (info.abis.length > 0 && !info.abis.includes(abi)) {
 		throw new MobileBuildError(
 			"unsupported-platform",
-			`${info.model ?? info.serial} does not support arm64-v8a (reported: ${info.abis.join(", ")}).`,
+			`${info.model ?? info.serial} does not support ${abi} (reported: ${info.abis.join(", ")}).`,
 			[
-				"The Bun Android runtime and libElectrobunCore are arm64-v8a only.",
-				"Use an arm64 physical device or an arm64 emulator.",
+				`The bundled Bun runtime and libElectrobunCore are built for ${abi}.`,
+				`Use a ${abi} device/emulator or rebuild with a Bun binary for this device's ABI.`,
 			],
 		);
 	}

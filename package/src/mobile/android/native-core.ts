@@ -3,9 +3,9 @@
  * Android.
  *
  * The core is compiled from the same Zig sources as the desktop library, with
- * the NDK sysroot supplied through Zig's libc configuration. Only AArch64 is
- * supported today: Bun's official Android runtime is arm64 only, and the
- * generated APK ships both libraries in the same ABI directory.
+ * the NDK sysroot supplied through Zig's libc configuration. AArch64 and
+ * x86_64 are supported to match Bun's official Android runtimes; the generated
+ * APK ships both libraries in the same ABI directory.
  */
 
 import { createHash } from "node:crypto";
@@ -18,17 +18,32 @@ import {
 	findOnPath,
 	type AndroidNdkInfo,
 } from "../sdk/android.js";
-import { MobileBuildError } from "../types.js";
-import { isAndroidArm64SharedLibrary, readElfFile } from "./elf.js";
+import { MobileBuildError, type AndroidNativeAbi } from "../types.js";
+import { isAndroidSharedLibraryForAbi, readElfFile } from "./elf.js";
 
-/** Android ABI that carries both `libbun.so` and `libElectrobunCore.so`. */
+/** Default Android ABI that carries both `libbun.so` and `libElectrobunCore.so`. */
 export const ANDROID_NATIVE_CORE_ABI = "arm64-v8a" as const;
 
 /** File name expected by the Android loader and the Bun FFI bridge. */
 export const ANDROID_NATIVE_CORE_LIBRARY = "libElectrobunCore.so";
 
-/** Zig target triple prefix; the API level is appended as `.24`, `.26`, ... */
-export const ANDROID_NATIVE_CORE_TRIPLE = "aarch64-linux-android";
+/** Zig target prefixes; the API level is appended as `.24`, `.26`, ... */
+export const ANDROID_NATIVE_CORE_TRIPLES: Record<AndroidNativeAbi, string> = {
+	"arm64-v8a": "aarch64-linux-android",
+	x86_64: "x86_64-linux-android",
+};
+
+/** Zig target triple prefix for the default ABI; kept for callers of the old export. */
+export const ANDROID_NATIVE_CORE_TRIPLE = ANDROID_NATIVE_CORE_TRIPLES["arm64-v8a"];
+
+const ANDROID_NATIVE_CORE_DESCRIPTIONS: Record<AndroidNativeAbi, string> = {
+	"arm64-v8a": "AArch64",
+	x86_64: "x86_64",
+};
+
+export function isAndroidNativeAbi(abi: string): abi is AndroidNativeAbi {
+	return abi === "arm64-v8a" || abi === "x86_64";
+}
 
 /**
  * Symbols the Android runtime calls. A library missing any of them is not the
@@ -47,14 +62,14 @@ export const ANDROID_NATIVE_CORE_EXPORTS = [
 	"installationConfigure",
 ] as const;
 
-/** Shared libraries the AArch64 shared object must link against. */
+/** Shared libraries the Android shared object must link against. */
 const REQUIRED_NEEDED = ["libc.so"] as const;
 
 const MIN_ANDROID_API = 21;
 const MAX_ANDROID_API = 36;
 
 export interface AndroidNativeCoreArtifact {
-	abi: typeof ANDROID_NATIVE_CORE_ABI;
+	abi: AndroidNativeAbi;
 	library: string;
 	/** Absolute path of the built shared object. */
 	path: string;
@@ -188,6 +203,8 @@ export function resolveNativeCoreNdk(
 export interface BuildAndroidNativeCoreOptions {
 	/** Absolute directory that receives `<abi>/lib/libElectrobunCore.so`. */
 	buildRoot: string;
+	/** Android ABI to compile for; defaults to `arm64-v8a`. */
+	abi?: AndroidNativeAbi;
 	/** API level compiled into the library; defaults to 24. */
 	minSdk?: number;
 	runner?: CommandRunner;
@@ -207,12 +224,13 @@ export interface BuildAndroidNativeCoreOptions {
 	clean?: boolean;
 }
 
-/** Compiles the core for Android arm64 and verifies the resulting ELF. */
+/** Compiles the core for an Android ABI and verifies the resulting ELF. */
 export function buildAndroidNativeCore(
 	options: BuildAndroidNativeCoreOptions,
 ): AndroidNativeCoreArtifact {
 	const platform = options.platform ?? process.platform;
 	const runner = options.runner ?? systemRunner;
+	const abi = options.abi ?? ANDROID_NATIVE_CORE_ABI;
 	const coreDir = options.coreDir ?? resolve(import.meta.dir, "..", "..", "core");
 	if (!existsSync(join(coreDir, "build.zig"))) {
 		throw new MobileBuildError(
@@ -238,8 +256,8 @@ export function buildAndroidNativeCore(
 	});
 
 	const minSdk = Math.min(MAX_ANDROID_API, Math.max(MIN_ANDROID_API, options.minSdk ?? 24));
-	const target = `${ANDROID_NATIVE_CORE_TRIPLE}.${minSdk}`;
-	const staging = join(resolve(options.buildRoot), ANDROID_NATIVE_CORE_ABI);
+	const target = `${ANDROID_NATIVE_CORE_TRIPLES[abi]}.${minSdk}`;
+	const staging = join(resolve(options.buildRoot), abi);
 	if (options.clean !== false) rmSync(staging, { recursive: true, force: true });
 	mkdirSync(staging, { recursive: true });
 
@@ -288,11 +306,11 @@ export function buildAndroidNativeCore(
 			[],
 		);
 	}
-	if (!isAndroidArm64SharedLibrary(elf)) {
+	if (!isAndroidSharedLibraryForAbi(elf, abi)) {
 		throw new MobileBuildError(
 			"validation-failed",
 			`The Android native core has the wrong format (${elf.bits}-bit ${elf.machine} ${elf.type}).`,
-			[`Expected a 64-bit AArch64 shared library; rebuild with -Dtarget=${target}.`],
+			[`Expected a 64-bit ${ANDROID_NATIVE_CORE_DESCRIPTIONS[abi]} shared library; rebuild with -Dtarget=${target}.`],
 		);
 	}
 	if (!elf.dynamic) {
@@ -326,7 +344,7 @@ export function buildAndroidNativeCore(
 	const size = statSync(built).size;
 	const sha256 = createHash("sha256").update(Uint8Array.from(readFileSync(built))).digest("hex");
 	const artifact: AndroidNativeCoreArtifact = {
-		abi: ANDROID_NATIVE_CORE_ABI,
+		abi,
 		library: ANDROID_NATIVE_CORE_LIBRARY,
 		path: built,
 		size,

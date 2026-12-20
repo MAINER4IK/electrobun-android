@@ -101,9 +101,11 @@ internal class ElectrobunPlugins(private val activity: Activity) {
     }
 
     val saf = ElectrobunSafPlugin(context("saf"))
+    val updater = ElectrobunUpdaterPlugin(context("updater"))
 
     init {
         plugins["saf"] = saf
+        plugins["updater"] = updater
 `}
 ${registrations}
     }

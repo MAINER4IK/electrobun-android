@@ -163,6 +163,8 @@ export function inspectApk(input: {
 	file?: string;
 	startHtml: string;
 	bun: boolean;
+	/** ABI of the packaged Bun runtime/native core; defaults to arm64-v8a. */
+	bunAbi?: string;
 }): ApkDiagnostics {
 	const payloadPath = `assets/www/${input.startHtml.replace(/\\/g, "/")}`;
 	const result: ApkDiagnostics = {
@@ -192,9 +194,10 @@ export function inspectApk(input: {
 	result.hasDex = entries.some((entry) => /^classes\d*\.dex$/.test(entry));
 	result.hasWebPayload = entries.includes(payloadPath);
 	if (input.bun) {
-		result.hasBunRuntime = entries.includes("lib/arm64-v8a/libbun.so");
+		const abi = input.bunAbi ?? "arm64-v8a";
+		result.hasBunRuntime = entries.includes(`lib/${abi}/libbun.so`);
 		result.hasBunMain = entries.includes("assets/bun/main.js");
-		result.hasNativeCore = entries.includes("lib/arm64-v8a/libElectrobunCore.so");
+		result.hasNativeCore = entries.includes(`lib/${abi}/libElectrobunCore.so`);
 	}
 	return result;
 }
@@ -266,6 +269,7 @@ export function collectAndroidDiagnostics(
 			...(apk ? { file: apk } : {}),
 			startHtml: config.startHtml,
 			bun: Boolean(android.bun),
+			...(android.bun ? { bunAbi: android.bun.abi } : {}),
 		}),
 		config: {
 			packageId: android.packageId,

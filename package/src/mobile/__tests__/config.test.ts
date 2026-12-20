@@ -265,7 +265,29 @@ describe("resolveMobileConfig", () => {
 		);
 	});
 
-	test("requires arm64-v8a when the Bun runtime is enabled", () => {
+	test("resolves the x86_64 Bun runtime for an x86_64 app", () => {
+		const projectRoot = join(root, "bun-x64");
+		mkdirSync(join(projectRoot, "src", "bun"), { recursive: true });
+		writeFileSync(join(projectRoot, "src", "bun", "index.ts"), "console.log('bun');\n");
+		const binary = join(projectRoot, "build", "mobile", "runtime", "x86_64", "bun");
+		writeFakeAndroidBun(binary, 62);
+
+		const resolved = resolveMobileConfig({
+			root: projectRoot,
+			platform: "android",
+			config: baseConfig({
+				android: {
+					abis: ["x86_64"],
+					bun: { entrypoint: "src/bun/index.ts" },
+				},
+			}),
+		});
+
+		expect(resolved.android?.bun?.abi).toBe("x86_64");
+		expect(resolved.android?.bun?.binary).toBe(binary);
+	});
+
+	test("requires the matching ABI when the Bun runtime is enabled", () => {
 		const projectRoot = join(root, "bun-abi");
 		mkdirSync(join(projectRoot, "src", "bun"), { recursive: true });
 		writeFileSync(join(projectRoot, "src", "bun", "index.ts"), "console.log('bun');\n");
@@ -286,6 +308,24 @@ describe("resolveMobileConfig", () => {
 				}),
 			"invalid-config",
 			'requires the "arm64-v8a" ABI',
+		);
+
+		const x64Binary = join(projectRoot, "bun-x64");
+		writeFakeAndroidBun(x64Binary, 62);
+		expectBuildError(
+			() =>
+				resolveMobileConfig({
+					root: projectRoot,
+					platform: "android",
+					config: baseConfig({
+						android: {
+							abis: ["arm64-v8a"],
+							bun: { entrypoint: "src/bun/index.ts", binary: x64Binary },
+						},
+					}),
+				}),
+			"invalid-config",
+			'requires the "x86_64" ABI',
 		);
 	});
 
@@ -358,6 +398,61 @@ describe("resolveMobileConfig", () => {
 				}),
 			"invalid-config",
 			"versionCode",
+		);
+	});
+
+	test("reserves built-in updater plugin and validates capability commands", () => {
+		const config = baseConfig({
+			android: {
+				capabilities: {
+					install: {
+						allow: [
+							"updater:status",
+							"updater:install",
+							"updater:openInstallSettings",
+						],
+						authorities: ["com.example.provider"],
+					},
+				},
+			},
+		});
+		const resolved = resolveMobileConfig({ config, root, platform: "android" });
+		expect(resolved.android?.capabilities?.["install"]?.allow).toContain("updater:install");
+
+		expectBuildError(
+			() =>
+				resolveMobileConfig({
+					root,
+					platform: "android",
+					config: baseConfig({
+						android: {
+							plugins: {
+								updater: {
+									className: "com.example.MyUpdater",
+									sources: ["src/MyUpdater.kt"],
+								},
+							},
+						},
+					}),
+				}),
+			"invalid-config",
+			"Invalid Kotlin plugin registration: updater",
+		);
+		expectBuildError(
+			() =>
+				resolveMobileConfig({
+					root,
+					platform: "android",
+					config: baseConfig({
+						android: {
+							capabilities: {
+								install: { allow: ["updater:install", "missing:status"] },
+							},
+						},
+					}),
+				}),
+			"invalid-config",
+			"unregistered plugin: missing",
 		);
 	});
 });

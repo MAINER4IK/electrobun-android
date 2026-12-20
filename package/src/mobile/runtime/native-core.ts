@@ -26,6 +26,8 @@ export interface NativeCoreConfig {
 	version: string;
 	buildHash: string;
 	channel: string;
+	/** Device ABI passed by the Android host; defaults to arm64 for older hosts. */
+	arch?: "arm64" | "x64";
 	/** Explicit opt-in; omitted/undefined means collection stays off. */
 	enabled?: boolean;
 }
@@ -77,7 +79,7 @@ export interface InsightsOptionsJson {
 	buildHash: string;
 	channel: string;
 	platform: "android";
-	arch: "arm64";
+	arch: "arm64" | "x64";
 	enabled?: boolean;
 }
 
@@ -152,6 +154,13 @@ export function nativeCoreConfigFromEnv(
 	const buildHash = env["ELECTROBUN_ANDROID_BUILD_HASH"]?.trim();
 	const channel = env["ELECTROBUN_ANDROID_CHANNEL"]?.trim();
 	const enabled = readBoolean(env["ELECTROBUN_ANDROID_INSIGHTS_ENABLED"]);
+	const abi = env["ELECTROBUN_ANDROID_ABI"]?.trim();
+	const arch: NativeCoreConfig["arch"] =
+		abi === "x86_64" || abi === "x64"
+			? "x64"
+			: abi === "arm64-v8a" || abi === "arm64"
+				? "arm64"
+				: undefined;
 
 	const config: NativeCoreConfig = {
 		appId: sanitizeInsightsAppId(appId && appId.length > 0 ? appId : "electrobun-android"),
@@ -163,6 +172,7 @@ export function nativeCoreConfigFromEnv(
 	if (library) config.library = library;
 	if (storagePath) config.storagePath = storagePath;
 	if (enabled !== undefined) config.enabled = enabled;
+	if (arch) config.arch = arch;
 	return config;
 }
 
@@ -184,7 +194,7 @@ export function insightsOptions(config: NativeCoreConfig): InsightsOptionsJson {
 		channel: config.channel,
 		// Zig sees Android as `.linux`; the explicit value keeps telemetry honest.
 		platform: "android",
-		arch: "arm64",
+		arch: config.arch ?? "arm64",
 	};
 	if (config.enabled !== undefined) options.enabled = config.enabled;
 	return options;

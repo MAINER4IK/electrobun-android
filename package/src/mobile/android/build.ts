@@ -36,7 +36,6 @@ import {
 	type ResolvedAndroidSigning,
 } from "./signing.js";
 import {
-	ANDROID_NATIVE_CORE_ABI,
 	ANDROID_NATIVE_CORE_LIBRARY,
 } from "./native-core.js";
 
@@ -701,7 +700,7 @@ export function validateApkArtifact(input: ValidateApkInput): ArtifactValidation
 	}
 
 	if (android.bun) {
-		const abi = ANDROID_NATIVE_CORE_ABI;
+		const abi = android.bun.abi;
 		const runtimeEntry = `lib/${abi}/libbun.so`;
 		if (!hasZipEntry(entries, runtimeEntry)) {
 			valid = false;
@@ -824,7 +823,7 @@ export function validateAabArtifact(input: ValidateAabInput): ArtifactValidation
 	}
 
 	if (config.android?.bun) {
-		const abi = ANDROID_NATIVE_CORE_ABI;
+		const abi = config.android.bun.abi;
 		for (const [label, entry] of [
 			["Bun runtime", `base/lib/${abi}/libbun.so`],
 			["Bun main process", "base/assets/bun/main.js"],

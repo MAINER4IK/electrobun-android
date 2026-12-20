@@ -18,7 +18,7 @@ Android APK or AAB — see [Android Target](#android-target) and the
 | macOS 14+ | x64 (Intel) and ARM64 (Apple Silicon) | WKWebView |
 | Windows | x64 and ARM64 | WebView2 |
 | Linux | x64 and ARM64 | GTK WebKit 4.1 |
-| Android 7+ (API 24) | arm64-v8a | System WebView (Chromium) |
+| Android 7+ (API 24) | arm64-v8a and x86_64 | System WebView (Chromium) |
 
 Windows ARM64 builds use a native ARM64 Zig `0.17.0` host compiler and produce
 native ARM64 applications. Test both WebView2 and CEF on ARM64 hardware.
@@ -39,11 +39,13 @@ bun package/src/mobile/cli.ts android build --apk --root=path/to/app
 bun package/src/mobile/cli.ts android dev   --root=path/to/app
 ```
 
-Android is **arm64-v8a only** (`minSdk 24`, `targetSdk 36` by default) and
-packages the Bun Android runtime plus the native core. It needs the Android
-SDK/NDK, JDK 17, Kotlin, Zig 0.17+ and Bun's `bun-linux-aarch64-android`
-runtime. Desktop-only surfaces (trays, menus, window geometry, GPU windows, the
-updater) are absent; see the
+Android supports **arm64-v8a and x86_64** (`minSdk 24`, `targetSdk 36` by
+default) and packages one Bun Android runtime plus the matching native core per
+build. It needs the Android SDK/NDK, JDK 17, Kotlin, Zig 0.17+ and either
+`bun-linux-aarch64-android` or `bun-linux-x64-android` (including the
+`-baseline` variant). Desktop-only surfaces (trays, menus, window geometry, GPU
+windows, the desktop updater) are absent; Android in-app updates use the native
+`Android.updater` plugin. See the
 [Mobile (Android)](/electrobun/guides/mobile/) guide for the full matrix.
 Cross-architecture `--arch` builds do not apply to Android.
 
@@ -241,8 +243,8 @@ inherit standard output and error.
 ## Test Matrix
 
 Automated tests should cover all seven targets: macOS, Windows, and Linux on
-x64 and ARM64, plus Android arm64-v8a on a physical device or emulator.
-Interactive tests that exercise renderer output need a display session and
+x64 and ARM64, plus Android arm64-v8a and x86_64 on a physical device or
+emulator. Interactive tests that exercise renderer output need a display session and
 should cover system
 webviews everywhere plus CEF where the application enables it. Native
 main-process SDKs share the Electrobun core, but each wrapper should retain a

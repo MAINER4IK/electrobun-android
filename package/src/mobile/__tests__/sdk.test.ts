@@ -209,6 +209,36 @@ describe("resolveAndroidToolchain", () => {
 		});
 		expect(toolchain.platform.api).toBe(35);
 	});
+
+	test("compiles with at least API 31 when targetSdk is lower", () => {
+		const root = tempDir("sdk-compile-floor");
+		const javaHome = join(root, "jdk");
+		makeSdk(root, { platforms: ["31"] });
+		touch(join(javaHome, "bin", `java${exe}`));
+		const toolchain = resolveAndroidToolchain({
+			targetSdk: 30,
+			env: envWith({ JAVA_HOME: javaHome }),
+			platform,
+			sdkRoot: root,
+		});
+		expect(toolchain.platform.api).toBe(31);
+
+		const old = tempDir("sdk-compile-floor-old");
+		makeSdk(old, { platforms: ["29"] });
+		try {
+			resolveAndroidToolchain({
+				targetSdk: 30,
+				env: envWith({ JAVA_HOME: javaHome }),
+				platform,
+				sdkRoot: old,
+			});
+			throw new Error("expected a failure");
+		} catch (error) {
+			expect(error).toBeInstanceOf(MobileBuildError);
+			expect((error as MobileBuildError).code).toBe("missing-sdk");
+			expect((error as MobileBuildError).message).toContain("android-31");
+		}
+	});
 });
 
 describe("tool detection", () => {

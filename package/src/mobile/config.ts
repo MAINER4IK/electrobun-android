@@ -7,6 +7,7 @@ import {
 	type AndroidAbi,
 	type AndroidArtifactFormat,
 	type AndroidBackend,
+	type AndroidNativeAbi,
 	type MobileBuildMode,
 	type MobileOrientation,
 	type MobilePlatform,
@@ -323,10 +324,10 @@ function resolveAndroidConfig(input: {
 }): ResolvedAndroidConfig {
 	const config = input.config ?? {};
 	const pluginId = /^[a-z][a-z0-9-]*$/;
-	const command = /^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$/;
+	const command = /^[a-z][a-z0-9-]*:[a-zA-Z][a-zA-Z0-9-]*$/;
 	const sources = new Set<string>();
 	const plugins = Object.fromEntries(Object.entries(config.plugins ?? {}).map(([id, plugin]) => {
-		if (!pluginId.test(id) || id === "saf" ||
+		if (!pluginId.test(id) || id === "saf" || id === "updater" ||
 			!/^([a-zA-Z_][a-zA-Z0-9_]*\.)+[a-zA-Z_][a-zA-Z0-9_]*$/.test(plugin.className) ||
 			!Array.isArray(plugin.sources) || !plugin.sources.length) {
 			throw new MobileBuildError("invalid-config", `Invalid Kotlin plugin registration: ${id}`);
@@ -352,7 +353,7 @@ function resolveAndroidConfig(input: {
 		}
 		for (const permission of [...capability.allow, ...capability.deny ?? []]) {
 			const name = permission.split(":")[0]!;
-			if (name !== "saf" && !Object.hasOwn(plugins, name)) {
+			if (name !== "saf" && name !== "updater" && !Object.hasOwn(plugins, name)) {
 				throw new MobileBuildError("invalid-config", `Capability ${id} refers to an unregistered plugin: ${name}`);
 			}
 		}
@@ -432,19 +433,9 @@ function resolveAndroidConfig(input: {
 				sharedBun,
 				root: input.root,
 				buildFolder: input.buildFolder,
+				abis,
 			})
 		: undefined;
-
-	if (bun && !abis.includes("arm64-v8a")) {
-		throw new MobileBuildError(
-			"invalid-config",
-			'build.android.bun requires the "arm64-v8a" ABI.',
-			[
-				"Bun's Android runtime and the Electrobun native core are arm64 only.",
-				'Add "arm64-v8a" to build.android.abis (it is the default).',
-			],
-		);
-	}
 
 	return {
 		packageId,
@@ -475,15 +466,17 @@ function resolveAndroidConfig(input: {
 /**
  * Resolves the Bun runtime a mobile app ships to the device.
  *
- * The binary must be Bun's official ARM64 Android build
- * (`bun-linux-aarch64-android.zip`); the resolver refuses a foreign ELF so a
- * Linux ARM64 binary cannot be mistaken for Android support.
+ * The binary must be Bun's official Android build for a supported ABI:
+ * `bun-linux-aarch64-android.zip` for arm64-v8a or `bun-linux-x64-android.zip`
+ * (or its `-baseline` variant) for x86_64. The resolver refuses a foreign ELF
+ * so a Linux desktop binary cannot be mistaken for Android support.
  */
 function resolveAndroidBunConfig(input: {
 	config: Exclude<NonNullable<NonNullable<NonNullable<ElectrobunConfig["build"]>["android"]>["bun"]>, false>;
 	sharedBun: NonNullable<ElectrobunConfig["build"]>["bun"];
 	root: string;
 	buildFolder: string;
+	abis: AndroidAbi[];
 }): ResolvedAndroidBunConfig {
 	const config = input.config;
 	const entrypoint = config.entrypoint ?? input.sharedBun?.entrypoint ?? "src/bun/index.ts";
@@ -502,36 +495,79 @@ function resolveAndroidBunConfig(input: {
 		);
 	}
 
+	const requested = config.binary ?? process.env["ELECTROBUN_BUN_ANDROID"];
+	const configuredNativeAbis = input.abis.filter(
+		(abi): abi is AndroidNativeAbi => abi === "arm64-v8a" || abi === "x86_64",
+	);
+	const defaultAbi: AndroidNativeAbi | undefined = requested
+		? undefined
+		: configuredNativeAbis.includes("arm64-v8a")
+			? "arm64-v8a"
+			: configuredNativeAbis[0];
+	if (!requested && !defaultAbi) {
+		throw new MobileBuildError(
+			"invalid-config",
+			'build.android.bun requires the "arm64-v8a" or "x86_64" ABI.',
+			[
+				"Bun's Android runtime is available for arm64-v8a and x86_64 only.",
+				`Add "arm64-v8a" or "x86_64" to build.android.abis (configured: ${input.abis.join(", ")}).`,
+			],
+		);
+	}
 	const candidate =
-		config.binary ??
-		process.env["ELECTROBUN_BUN_ANDROID"] ??
-		join(input.root, input.buildFolder, "mobile", "runtime", "arm64-v8a", "bun");
+		requested ??
+		join(input.root, input.buildFolder, "mobile", "runtime", defaultAbi!, "bun");
 	const binary = isAbsolute(candidate) ? candidate : resolve(input.root, candidate);
 	if (!existsSync(binary)) {
+		const asset = defaultAbi === "x86_64"
+			? "bun-linux-x64-android.zip"
+			: "bun-linux-aarch64-android.zip";
+		const runtimeDir = join(input.buildFolder, "mobile", "runtime", defaultAbi ?? "arm64-v8a");
 		throw new MobileBuildError(
 			"missing-toolchain",
-			`No Bun Android arm64 binary at ${binary}`,
+			`No Bun Android ${defaultAbi ?? "arm64-v8a"} binary at ${binary}`,
 			[
-				"Download https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-aarch64-android.zip",
-				"Unzip it and point build.android.bun.binary (or ELECTROBUN_BUN_ANDROID) at the `bun` file.",
+				`Download https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/${asset}`,
+				`Unzip it and place \`bun\` at ${runtimeDir}/bun, or point build.android.bun.binary (or ELECTROBUN_BUN_ANDROID) at the \`bun\` file.`,
+				...(defaultAbi === "x86_64"
+					? ["For older x86_64 CPUs use bun-linux-x64-android-baseline.zip instead."]
+					: []),
 			],
 		);
 	}
 
 	const header = readFileSync(binary).subarray(0, 20);
-	const isElf = header.readUInt32BE(0) === 0x7f454c46;
-	const machine = header.readUInt16LE(18);
-	if (!isElf || machine !== 0xb7) {
+	const isElf = header.length >= 20 && header.readUInt32BE(0) === 0x7f454c46;
+	const isElf64 = header[4] === 2;
+	const isLittleEndian = header[5] === 1;
+	const machine = header.length >= 20 ? header.readUInt16LE(18) : -1;
+	const runtimeAbi: AndroidNativeAbi | undefined =
+		machine === 183 ? "arm64-v8a" : machine === 62 ? "x86_64" : undefined;
+	if (!isElf || !isElf64 || !isLittleEndian || !runtimeAbi) {
 		throw new MobileBuildError(
 			"invalid-config",
-			`${binary} is not an ARM64 ELF binary (expected e_machine 183, got ${machine}).`,
-			["Use Bun's official bun-linux-aarch64-android build; other targets cannot run on Android."],
+			`${binary} is not an arm64-v8a or x86_64 ELF64 Android binary (e_machine ${machine}).`,
+			[
+				"Use Bun's official Android build for the configured ABI.",
+				"arm64-v8a: bun-linux-aarch64-android.zip; x86_64: bun-linux-x64-android.zip or bun-linux-x64-android-baseline.zip.",
+			],
+		);
+	}
+	if (!input.abis.includes(runtimeAbi)) {
+		throw new MobileBuildError(
+			"invalid-config",
+			`build.android.bun requires the "${runtimeAbi}" ABI (the runtime is ${runtimeAbi}, configured: ${input.abis.join(", ")}).`,
+			[
+				`Add "${runtimeAbi}" to build.android.abis.`,
+				`Or point build.android.bun.binary at a Bun Android binary for ${input.abis.join(" / ")}.`,
+			],
 		);
 	}
 
 	return {
 		entrypoint: absoluteEntrypoint,
 		binary,
+		abi: runtimeAbi,
 		aliases: { ...input.sharedBun?.alias, ...config.alias },
 		bundler: {
 			...(input.sharedBun?.external !== undefined ? { external: input.sharedBun.external } : {}),

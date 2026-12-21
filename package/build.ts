@@ -1237,7 +1237,7 @@ async function vendorRust() {
 	try {
 		await $`mkdir -p vendors ${tempExtractDir}`;
 		console.log(`Downloading Rust ${RUST_VERSION} for ${rustTriple}...`);
-		await $`curl --fail --location --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 300 --connect-timeout 30 --max-time 180 "${rustUrl}" --output "${tempTarball}"`;
+		await $`curl --fail --location --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 1200 --connect-timeout 30 --max-time 900 "${rustUrl}" --output "${tempTarball}"`;
 		validateDownload(tempTarball, "rust");
 
 		runInherited(systemTarBinary(), ["-xJf", tempTarball, "-C", tempExtractDir]);

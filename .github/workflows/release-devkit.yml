@@ -1,0 +1,94 @@
+name: Release Devkit
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2022, platform: win-x64 }
+          - { runner: ubuntu-24.04, platform: linux-x64 }
+          - { runner: macos-26, platform: macos-arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: Install Linux native build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake pkg-config build-essential \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libpipewire-0.3-dev
+
+      - name: Build Electrobun devkit
+        shell: bash
+        working-directory: package
+        run: bun build.ts --release
+
+      - name: Verify devkit manifest and mobile API
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f package/dist/native-devkit.json
+          test -d package/dist/api/mobile
+          bun -e 'const m = await Bun.file("package/dist/native-devkit.json").json(); if (m.product?.version !== "2.0.9-beta.39") throw new Error("Unexpected product.version: " + m.product?.version); if (m.toolchains?.bun?.defaultVersion !== "1.5.0") throw new Error("Unexpected bun version: " + m.toolchains?.bun?.defaultVersion);'
+
+      - name: Archive devkit
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -czf "electrobun-devkit-${{ matrix.platform }}.tar.gz" -C package/dist .
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: devkit-${{ matrix.platform }}
+          path: electrobun-devkit-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: devkit-*
+          path: dist-archives
+          merge-multiple: true
+
+      - name: Generate SHASUMS256.txt
+        shell: bash
+        working-directory: dist-archives
+        run: |
+          set -euo pipefail
+          sha256sum electrobun-devkit-*.tar.gz > SHASUMS256.txt
+          cat SHASUMS256.txt
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Electrobun Extended ${{ github.ref_name }}
+          prerelease: true
+          fail_on_unmatched_files: true
+          files: |
+            dist-archives/electrobun-devkit-*.tar.gz
+            dist-archives/SHASUMS256.txt

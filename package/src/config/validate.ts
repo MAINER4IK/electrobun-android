@@ -2,6 +2,8 @@ import {
 	isExactOdinRelease,
 	isStrictSemVer,
 } from "../shared/strict-semver.js";
+import type { ElectrobunConfig } from "./ElectrobunConfig.js";
+import { resolveMobileConfig } from "../mobile/config.js";
 
 const LEGACY_BUN_VERSION_CONFIG_ERROR =
 	"Per-project Bun runtime version selection is not supported. Electrobun ships one pinned Bun runtime version.";
@@ -72,4 +74,22 @@ export function assertValidVersionPins(config: unknown): void {
 			isExactOdinRelease,
 		);
 	}
+}
+
+/**
+ * Validates `build.android` when present. Projects without mobile configuration
+ * are unaffected, so desktop builds keep working.
+ */
+export function assertValidMobileConfig(config: unknown): void {
+	const configRecord = record(config);
+	if (!configRecord) return;
+	const build = record(configRecord["build"]);
+	if (!build || !build["android"]) return;
+
+	const typed = config as ElectrobunConfig;
+	resolveMobileConfig({
+		root: process.cwd(),
+		platform: "android",
+		config: typed,
+	});
 }

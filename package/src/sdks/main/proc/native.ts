@@ -81,6 +81,7 @@ function normalizeFFIPointer(
 }
 
 function getWindowPtr(winId: number) {
+	if (!hasFFI) return null;
 	return normalizeFFIPointer(core?.symbols.getWindowPointer(winId));
 }
 
@@ -1179,7 +1180,12 @@ const darwinWindowMoveNative = (() => {
 	}
 })();
 
-export const hasFFI = native !== null && core !== null;
+// Android runs the app main process as a child of the Kotlin host. The core
+// library is present in the same native library folder, but window/webview work
+// is owned by the host there, so requests must go through the host bridge even
+// when dlopen succeeds.
+const forceHostBridge = process.env["ELECTROBUN_HOST_BRIDGE"] === "1";
+export const hasFFI = !forceHostBridge && native !== null && core !== null;
 
 // Defer until the module graph is initialized. Insights performs HTTP on its
 // native worker and is independent from update checks and window creation.
@@ -1187,15 +1193,40 @@ if (hasFFI) queueMicrotask(() => { initializeInsights(); });
 
 // PostMessage bridge for carrot workers (inter-carrot communication, host events).
 // Created when __bunnyCarrotBootstrap exists, regardless of FFI availability.
+//
+// Android installs the same bridge with a different transport: the app host
+// (Kotlin) is the platform layer, and the transport carries the bridge frames
+// over the host socket. Keeping one bridge class means `ffi.request.*`, the
+// existing error paths and `app.on()` work unchanged on both hosts.
+export interface HostBridgeTransport {
+	postMessage(message: unknown): void;
+	onMessage(handler: (message: unknown) => void): () => void;
+	requestTimeoutMs?(method: string): number;
+	cancelRequest?(id: number): void;
+}
+
+export interface HostRequestOptions {
+	timeoutMs?: number;
+	signal?: AbortSignal;
+	onProgress?: (data: unknown) => void;
+}
+
 class PostMessageBridge {
 	private requestId = 0;
 	private pendingRequests = new Map<number, {
 		resolve: (value: unknown) => void;
 		reject: (error: Error) => void;
+		timer?: ReturnType<typeof setTimeout>;
+		cleanup?: () => void;
+		onProgress?: (data: unknown) => void;
 	}>();
 	private eventHandlers = new Map<string, Set<(payload: unknown) => void>>();
 
-	constructor() {
+	constructor(private readonly transport?: HostBridgeTransport) {
+		if (transport) {
+			transport.onMessage((message) => this.handleMessage(message));
+			return;
+		}
 		if (typeof self !== "undefined" && typeof self.addEventListener === "function") {
 			self.addEventListener("message", (event: MessageEvent) => {
 				this.handleMessage(event.data);
@@ -1203,19 +1234,56 @@ class PostMessageBridge {
 		}
 	}
 
-	sendAction(action: string, payload?: unknown) {
-		self.postMessage({ type: "action", action, payload });
+	private post(message: unknown): void {
+		if (this.transport) {
+			this.transport.postMessage(message);
+			return;
+		}
+		self.postMessage(message);
 	}
 
-	requestHost<T = unknown>(method: string, params?: unknown): Promise<T> {
+	sendAction(action: string, payload?: unknown) {
+		this.post({ type: "action", action, payload });
+	}
+
+	requestHost<T = unknown>(method: string, params?: unknown, options: HostRequestOptions = {}): Promise<T> {
+		if (options.signal?.aborted) return Promise.reject(options.signal.reason);
 		const id = ++this.requestId;
-		self.postMessage({ type: "host-request", requestId: id, method, params });
 		return new Promise<T>((resolve, reject) => {
+			const cancel = (error: unknown) => {
+				if (!this.takePendingRequest(id)) return;
+				reject(error);
+				this.transport?.cancelRequest?.(id);
+			};
+			const abort = () => cancel(options.signal?.reason);
+			const timeout = options.timeoutMs ?? this.transport?.requestTimeoutMs?.(method);
+			const timer = timeout === undefined ? undefined : setTimeout(() => {
+				cancel(new Error(`Host request timed out: ${method}`));
+			}, timeout);
 			this.pendingRequests.set(id, {
-				resolve: (v) => resolve(v as T),
+				resolve: (value) => resolve(value as T),
 				reject,
+				...(timer === undefined ? {} : { timer }),
+				...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
+				cleanup: () => options.signal?.removeEventListener("abort", abort),
 			});
+			options.signal?.addEventListener("abort", abort, { once: true });
+			try {
+				this.post({ type: "host-request", requestId: id, method, params });
+			} catch (error) {
+				this.takePendingRequest(id);
+				reject(error);
+			}
 		});
+	}
+
+	private takePendingRequest(id: number) {
+		const pending = this.pendingRequests.get(id);
+		if (!pending) return undefined;
+		this.pendingRequests.delete(id);
+		clearTimeout(pending.timer);
+		pending.cleanup?.();
+		return pending;
 	}
 
 	on(name: string, handler: (payload: unknown) => void) {
@@ -1238,13 +1306,22 @@ class PostMessageBridge {
 		if (!message || typeof message !== "object" || !("type" in message)) return;
 
 		if (message.type === "host-response") {
-			const pending = this.pendingRequests.get(message.requestId);
+			const pending = this.takePendingRequest(message.requestId);
 			if (!pending) return;
-			this.pendingRequests.delete(message.requestId);
 			if (message.success) {
 				pending.resolve(message.payload);
 			} else {
 				pending.reject(new Error(message.error || "Host request failed"));
+			}
+		} else if (message.type === "host-progress") {
+			try {
+				this.pendingRequests.get(message.requestId)?.onProgress?.(message.payload);
+			} catch (error) {
+				console.error("[bridge] progress callback failed", error);
+			}
+		} else if (message.type === "host-disconnected") {
+			for (const id of this.pendingRequests.keys()) {
+				this.takePendingRequest(id)?.reject(new Error("Host disconnected"));
 			}
 		} else if (message.type === "event") {
 			this.emit(message.name, message.payload);
@@ -1255,18 +1332,54 @@ class PostMessageBridge {
 }
 
 const isCarrotWorker = !!(globalThis as any).__bunnyCarrotBootstrap;
-export const bridge: PostMessageBridge | null = isCarrotWorker ? new PostMessageBridge() : null;
+let bridge: PostMessageBridge | null = isCarrotWorker ? new PostMessageBridge() : null;
+export { bridge };
+
+/**
+ * Installs a host bridge on platforms whose native host is not the desktop
+ * FFI core (currently the Android app process). Must run before the SDK's
+ * BrowserWindow/BrowserView classes issue their first request.
+ */
+export function installHostBridge(transport: HostBridgeTransport): PostMessageBridge {
+	bridge = new PostMessageBridge(transport);
+	return bridge;
+}
 
 // Proxy wrapper: routes ffi.request calls through FFI when available,
 // or through the postMessage bridge when running as a carrot without FFI.
+type HostBridgeSyncMethod = (params?: any) => unknown;
+let hostBridgeSyncMethods: Record<string, HostBridgeSyncMethod> = {};
+
+/**
+ * Some public contracts are synchronous on the desktop FFI (id allocation,
+ * pointer getters, cached clipboard/screen reads). A remote host cannot answer
+ * within that call, so the host bridge allocates/caches these in Bun and sends
+ * the allocated values to the host in the request parameters.
+ */
+export function setHostBridgeSyncMethods(
+	methods: Record<string, HostBridgeSyncMethod>,
+): void {
+	hostBridgeSyncMethods = { ...hostBridgeSyncMethods, ...methods };
+}
+
 function createFfiRequestProxy(ffiRequest: Record<string, Function>): Record<string, Function> {
 	if (hasFFI) return ffiRequest;
+
+	// The SDK applies a few host defaults while its modules load, before a
+	// remote host (Android) has installed its bridge. Skipping these is safe:
+	// the host owns the same defaults and applies them when it starts.
+	const initSafeMethods = new Set(["setExitOnLastWindowClosed"]);
 
 	return new Proxy(ffiRequest, {
 		get(target, method: string) {
 			if (typeof method !== "string") return target[method];
 			return (params?: unknown) => {
+				const sync = hostBridgeSyncMethods[method];
+				if (sync) {
+					return sync(params);
+				}
 				if (!bridge) {
+					if (initSafeMethods.has(method)) return undefined;
 					const loadFailures = [
 						["ElectrobunCore", coreLoadError],
 						["NativeWrapper", nativeWrapperLoadError],
@@ -1335,7 +1448,7 @@ function getWindowsNativeWrapperSymbols(): Partial<WindowsNativeWrapperSymbols> 
 	return native_.symbols as unknown as Partial<WindowsNativeWrapperSymbols>;
 }
 
-core?.symbols.setRuntimeCallbacksAsync(true);
+if (hasFFI) core?.symbols.setRuntimeCallbacksAsync(true);
 
 type QueuedHostMessageBatchEntry = {
 	webviewId: number;
@@ -1454,7 +1567,7 @@ const startHostMessagePolling = (error?: unknown) => {
 	drainQueuedHostMessages();
 };
 
-if (core) {
+if (core && hasFFI) {
 	const wakeupReadFd = core_.symbols.getHostMessageWakeupReadFD();
 	// Cottontail exposes a Bun compatibility version as well as its own identity.
 	const isRealBunRuntime = typeof process.versions?.["cottontail"] !== "string"
@@ -2524,57 +2637,73 @@ export const ffi = {
 };
 
 export const WGPUBridge = {
-	available: !!native?.symbols?.wgpuInstanceCreateSurfaceMainThread,
-	instanceCreateSurface: (instancePtr: Pointer, descriptorPtr: Pointer): Pointer =>
-		native_.symbols.wgpuInstanceCreateSurfaceMainThread(
+	available: hasFFI && !!native?.symbols?.wgpuInstanceCreateSurfaceMainThread,
+	instanceCreateSurface: (instancePtr: Pointer, descriptorPtr: Pointer): Pointer => {
+		if (!hasFFI) return 0 as Pointer;
+		return native_.symbols.wgpuInstanceCreateSurfaceMainThread(
 			instancePtr as any,
 			descriptorPtr as any,
-		) as Pointer,
-	surfaceConfigure: (surfacePtr: Pointer, configPtr: Pointer) =>
+		) as Pointer;
+	},
+	surfaceConfigure: (surfacePtr: Pointer, configPtr: Pointer) => {
+		if (!hasFFI) return;
 		native_.symbols.wgpuSurfaceConfigureMainThread(
 			surfacePtr as any,
 			configPtr as any,
-		),
-	surfaceCapabilitiesFreeMembers: (capabilitiesPtr: Pointer) =>
+		);
+	},
+	surfaceCapabilitiesFreeMembers: (capabilitiesPtr: Pointer) => {
+		if (!hasFFI) return;
 		native_.symbols.wgpuSurfaceCapabilitiesFreeMembersShim(
 			capabilitiesPtr as any,
-		),
-	surfaceGetCurrentTexture: (surfacePtr: Pointer, surfaceTexturePtr: Pointer) =>
+		);
+	},
+	surfaceGetCurrentTexture: (surfacePtr: Pointer, surfaceTexturePtr: Pointer) => {
+		if (!hasFFI) return;
 		native_.symbols.wgpuSurfaceGetCurrentTextureMainThread(
 			surfacePtr as any,
 			surfaceTexturePtr as any,
-		),
-	surfacePresent: (surfacePtr: Pointer): number =>
-		native_.symbols.wgpuSurfacePresentMainThread(surfacePtr as any),
-	queueOnSubmittedWorkDone: (queuePtr: Pointer, callbackInfoPtr: Pointer): bigint =>
-		native_.symbols.wgpuQueueOnSubmittedWorkDoneShim(
+		);
+	},
+	surfacePresent: (surfacePtr: Pointer): number => {
+		if (!hasFFI) return 0;
+		return native_.symbols.wgpuSurfacePresentMainThread(surfacePtr as any);
+	},
+	queueOnSubmittedWorkDone: (queuePtr: Pointer, callbackInfoPtr: Pointer): bigint => {
+		if (!hasFFI) return 0n;
+		return native_.symbols.wgpuQueueOnSubmittedWorkDoneShim(
 			queuePtr as any,
 			callbackInfoPtr as any,
-		),
+		);
+	},
 	bufferMapAsync: (
 		bufferPtr: Pointer,
 		mode: bigint,
 		offset: bigint,
 		size: bigint,
 		callbackInfoPtr: Pointer,
-	): bigint =>
-		native_.symbols.wgpuBufferMapAsyncShim(
+	): bigint => {
+		if (!hasFFI) return 0n;
+		return native_.symbols.wgpuBufferMapAsyncShim(
 			bufferPtr as any,
 			mode as any,
 			offset as any,
 			size as any,
 			callbackInfoPtr as any,
-		),
+		);
+	},
 	instanceWaitAny: (
 		instancePtr: Pointer,
 		futureId: bigint,
 		timeoutNs: bigint,
-	): number =>
-		native_.symbols.wgpuInstanceWaitAnyShim(
+	): number => {
+		if (!hasFFI) return 0;
+		return native_.symbols.wgpuInstanceWaitAnyShim(
 			instancePtr as any,
 			futureId as any,
 			timeoutNs as any,
-		),
+		);
+	},
 	bufferReadSync: (
 		instancePtr: Pointer,
 		bufferPtr: Pointer,
@@ -2582,15 +2711,17 @@ export const WGPUBridge = {
 		size: bigint,
 		timeoutNs: bigint,
 		outSizePtr: Pointer,
-	): Pointer =>
-		native_.symbols.wgpuBufferReadSyncShim(
+	): Pointer => {
+		if (!hasFFI) return 0 as Pointer;
+		return native_.symbols.wgpuBufferReadSyncShim(
 			instancePtr as any,
 			bufferPtr as any,
 			offset as any,
 			size as any,
 			timeoutNs as any,
 			outSizePtr as any,
-		) as Pointer,
+		) as Pointer;
+	},
 	bufferReadSyncInto: (
 		instancePtr: Pointer,
 		bufferPtr: Pointer,
@@ -2598,32 +2729,41 @@ export const WGPUBridge = {
 		size: bigint,
 		timeoutNs: bigint,
 		dstPtr: Pointer,
-	): number =>
-		native_.symbols.wgpuBufferReadSyncIntoShim(
+	): number => {
+		if (!hasFFI) return 0;
+		return native_.symbols.wgpuBufferReadSyncIntoShim(
 			instancePtr as any,
 			bufferPtr as any,
 			offset as any,
 			size as any,
 			timeoutNs as any,
 			dstPtr as any,
-		),
+		);
+	},
 	bufferReadbackBegin: (
 		bufferPtr: Pointer,
 		offset: bigint,
 		size: bigint,
 		dstPtr: Pointer,
-	): Pointer =>
-		native_.symbols.wgpuBufferReadbackBeginShim(
+	): Pointer => {
+		if (!hasFFI) return 0 as Pointer;
+		return native_.symbols.wgpuBufferReadbackBeginShim(
 			bufferPtr as any,
 			offset as any,
 			size as any,
 			dstPtr as any,
-		) as Pointer,
-	bufferReadbackStatus: (jobPtr: Pointer): number =>
-		native_.symbols.wgpuBufferReadbackStatusShim(jobPtr as any),
-	bufferReadbackFree: (jobPtr: Pointer) =>
-		native_.symbols.wgpuBufferReadbackFreeShim(jobPtr as any),
+		) as Pointer;
+	},
+	bufferReadbackStatus: (jobPtr: Pointer): number => {
+		if (!hasFFI) return 0;
+		return native_.symbols.wgpuBufferReadbackStatusShim(jobPtr as any);
+	},
+	bufferReadbackFree: (jobPtr: Pointer) => {
+		if (!hasFFI) return;
+		native_.symbols.wgpuBufferReadbackFreeShim(jobPtr as any);
+	},
 	runTest: (viewId: number) => {
+		if (!hasFFI) return;
 		const view = WGPUView.getById(viewId);
 		if (!view?.ptr) {
 			console.error(`wgpuRunGPUTest: WGPUView not found for id ${viewId}`);
@@ -2639,18 +2779,23 @@ export const WGPUBridge = {
 		instancePtr: Pointer,
 		surfacePtr: Pointer,
 		outAdapterDevicePtr: Pointer,
-	) =>
+	) => {
+		if (!hasFFI) return;
 		native_.symbols.wgpuCreateAdapterDeviceMainThread(
 			instancePtr as any,
 			surfacePtr as any,
 			outAdapterDevicePtr as any,
-		),
+		);
+	},
 	createSurfaceForView: (instancePtr: Pointer, viewPtr: Pointer): Pointer | null => {
+		if (!hasFFI) return null;
 		if (!native?.symbols?.wgpuCreateSurfaceForView) return null;
 		return native_.symbols.wgpuCreateSurfaceForView(instancePtr as any, viewPtr as any) as Pointer;
 	},
-	releaseSurfaceForView: (surfacePtr: Pointer): boolean =>
-		!!core_.symbols.wgpuReleaseSurfaceForView(surfacePtr as any),
+	releaseSurfaceForView: (surfacePtr: Pointer): boolean => {
+		if (!hasFFI) return false;
+		return !!core_.symbols.wgpuReleaseSurfaceForView(surfacePtr as any);
+	},
 };
 
 
@@ -2658,7 +2803,7 @@ export const WGPUBridge = {
 process.on("uncaughtException", (err) => {
 	console.error("Uncaught exception in worker:", err);
 	shutdownUpdater();
-	if (native) {
+	if (hasFFI) {
 		native_.symbols.stopEventLoop();
 		native_.symbols.waitForShutdownComplete(5000);
 		native_.symbols.forceExit(1);
@@ -3037,13 +3182,13 @@ const getHTMLForWebviewSync = new JSCallback(
 	},
 );
 
-if (native) native_.symbols.setJSUtils(getMimeType, getHTMLForWebviewSync);
+if (hasFFI) native_.symbols.setJSUtils(getMimeType, getHTMLForWebviewSync);
 
 // Native-only init: URL scheme handlers, quit handler, global shortcuts.
 // Skipped when running without FFI (carrot mode).
 const globalShortcutHandlers = new Map<string, () => void>();
 
-if (native) {
+if (hasFFI) {
 	const urlOpenCallback = new JSCallback(
 		(urlPtr) => {
 			const url = ffiCStringToString(urlPtr);
@@ -3104,7 +3249,7 @@ const notificationCallback = new JSCallback(
 	{ args: [FFIType.u32, FFIType.ptr], returns: "void", threadsafe: true },
 );
 export const hasNotificationCallbacks = Boolean(
-	native && core_.symbols.setNotificationHandler(notificationCallback),
+	hasFFI && core_.symbols.setNotificationHandler(notificationCallback),
 );
 
 // GlobalShortcut module for external use
@@ -3116,23 +3261,23 @@ export const GlobalShortcut = {
 	 * @returns true if registered successfully, false otherwise
 	 */
 	register: (accelerator: string, callback: () => void): boolean => {
-		if (!native || globalShortcutHandlers.has(accelerator)) return false;
+		if (!hasFFI || globalShortcutHandlers.has(accelerator)) return false;
 		const result = native_.symbols.registerGlobalShortcut(toCString(accelerator));
 		if (result) globalShortcutHandlers.set(accelerator, callback);
 		return result;
 	},
 	unregister: (accelerator: string): boolean => {
-		if (!native) return false;
+		if (!hasFFI) return false;
 		const result = native_.symbols.unregisterGlobalShortcut(toCString(accelerator));
 		if (result) globalShortcutHandlers.delete(accelerator);
 		return result;
 	},
 	unregisterAll: (): void => {
-		if (native) native_.symbols.unregisterAllGlobalShortcuts();
+		if (hasFFI) native_.symbols.unregisterAllGlobalShortcuts();
 		globalShortcutHandlers.clear();
 	},
 	isRegistered: (accelerator: string): boolean => {
-		if (!native) return false;
+		if (!hasFFI) return false;
 		return native_.symbols.isGlobalShortcutRegistered(toCString(accelerator));
 	},
 };
@@ -3159,33 +3304,54 @@ export interface Point {
 }
 
 // Screen module for display and cursor information
+const emptyDisplay = (): Display => ({
+	id: 0,
+	bounds: { x: 0, y: 0, width: 0, height: 0 },
+	workArea: { x: 0, y: 0, width: 0, height: 0 },
+	scaleFactor: 1,
+	isPrimary: true,
+});
+
+function parseDisplayValue(value: unknown): Display | null {
+	if (!value) return null;
+	try {
+		const parsed = typeof value === "string" ? JSON.parse(value) : value;
+		if (parsed && typeof parsed === "object" && "bounds" in parsed) {
+			return parsed as Display;
+		}
+	} catch {
+		// The host may still be starting; fall through to the default.
+	}
+	return null;
+}
+
+/** Calls a synchronous host-bridge contract shim. */
+function callHostSync(method: string, params?: unknown): unknown {
+	const fn = (ffi.request as unknown as Record<string, Function | undefined>)[method];
+	if (typeof fn !== "function") {
+		throw new Error(`Host bridge method unavailable: ${method}`);
+	}
+	return fn(params);
+}
+
 export const Screen = {
 	/**
 	 * Get the primary display
 	 * @returns Display object for the primary monitor
 	 */
 	getPrimaryDisplay: (): Display => {
-		const jsonStr = hasFFI ? core_.symbols.getPrimaryDisplay() : null;
+		if (!hasFFI) {
+			try {
+				return parseDisplayValue(callHostSync("getPrimaryDisplay")) ?? emptyDisplay();
+			} catch {
+				return emptyDisplay();
+			}
+		}
+		const jsonStr = core_.symbols.getPrimaryDisplay();
 		if (!jsonStr) {
-			return {
-				id: 0,
-				bounds: { x: 0, y: 0, width: 0, height: 0 },
-				workArea: { x: 0, y: 0, width: 0, height: 0 },
-				scaleFactor: 1,
-				isPrimary: true,
-			};
+			return emptyDisplay();
 		}
-		try {
-			return JSON.parse(jsonStr.toString());
-		} catch {
-			return {
-				id: 0,
-				bounds: { x: 0, y: 0, width: 0, height: 0 },
-				workArea: { x: 0, y: 0, width: 0, height: 0 },
-				scaleFactor: 1,
-				isPrimary: true,
-			};
-		}
+		return parseDisplayValue(jsonStr) ?? emptyDisplay();
 	},
 
 	/**
@@ -3193,7 +3359,20 @@ export const Screen = {
 	 * @returns Array of Display objects
 	 */
 	getAllDisplays: (): Display[] => {
-		const jsonStr = hasFFI ? core_.symbols.getAllDisplays() : null;
+		if (!hasFFI) {
+			try {
+				const value = callHostSync("getAllDisplays");
+				const parsed = typeof value === "string" ? JSON.parse(value) : value;
+				if (Array.isArray(parsed)) {
+					return parsed.filter((entry): entry is Display => !!parseDisplayValue(entry));
+				}
+				const single = parseDisplayValue(parsed);
+				return single ? [single] : [];
+			} catch {
+				return [];
+			}
+		}
+		const jsonStr = core_.symbols.getAllDisplays();
 		if (!jsonStr) {
 			return [];
 		}
@@ -3209,7 +3388,19 @@ export const Screen = {
 	 * @returns Point with x and y coordinates
 	 */
 	getCursorScreenPoint: (): Point => {
-		const jsonStr = hasFFI ? core_.symbols.getCursorScreenPoint() : null;
+		if (!hasFFI) {
+			try {
+				const value = callHostSync("getCursorScreenPoint");
+				const parsed = typeof value === "string" ? JSON.parse(value) : value;
+				if (parsed && typeof parsed === "object") {
+					return { x: Number((parsed as Point).x ?? 0), y: Number((parsed as Point).y ?? 0) };
+				}
+			} catch {
+				// Touch devices have no cursor; report the origin.
+			}
+			return { x: 0, y: 0 };
+		}
+		const jsonStr = core_.symbols.getCursorScreenPoint();
 		if (!jsonStr) {
 			return { x: 0, y: 0 };
 		}
@@ -3321,6 +3512,18 @@ class SessionCookies {
 	 * @returns Array of matching cookies
 	 */
 	get(filter?: CookieFilter): Cookie[] {
+		if (!hasFFI) {
+			try {
+				const value = callHostSync("sessionGetCookies", {
+					partition: this.partitionId,
+					filter: filter ?? {},
+				});
+				const parsed = typeof value === "string" ? JSON.parse(value) : value;
+				return Array.isArray(parsed) ? (parsed as Cookie[]) : [];
+			} catch {
+				return [];
+			}
+		}
 		const filterJson = JSON.stringify(filter || {});
 		const result = native_.symbols.sessionGetCookies(
 			toCString(this.partitionId),
@@ -3340,6 +3543,18 @@ class SessionCookies {
 	 * @returns true if the cookie was set successfully
 	 */
 	set(cookie: Cookie): boolean {
+		if (!hasFFI) {
+			try {
+				return (
+					callHostSync("sessionSetCookie", {
+						partition: this.partitionId,
+						cookie,
+					}) === true
+				);
+			} catch {
+				return false;
+			}
+		}
 		const cookieJson = JSON.stringify(cookie);
 		return native_.symbols.sessionSetCookie(
 			toCString(this.partitionId),
@@ -3354,6 +3569,19 @@ class SessionCookies {
 	 * @returns true if the cookie was removed successfully
 	 */
 	remove(url: string, name: string): boolean {
+		if (!hasFFI) {
+			try {
+				return (
+					callHostSync("sessionRemoveCookie", {
+						partition: this.partitionId,
+						url,
+						name,
+					}) === true
+				);
+			} catch {
+				return false;
+			}
+		}
 		return native_.symbols.sessionRemoveCookie(
 			toCString(this.partitionId),
 			toCString(url),
@@ -3365,6 +3593,14 @@ class SessionCookies {
 	 * Clear all cookies for this session
 	 */
 	clear(): void {
+		if (!hasFFI) {
+			try {
+				callHostSync("sessionClearCookies", { partition: this.partitionId });
+			} catch {
+				// The host bridge may not be installed yet (init).
+			}
+			return;
+		}
 		native_.symbols.sessionClearCookies(toCString(this.partitionId));
 	}
 }
@@ -3387,6 +3623,17 @@ class SessionInstance {
 	 */
 	clearStorageData(types: StorageType[] | "all" = "all"): void {
 		const typesArray = types === "all" ? ["all"] : types;
+		if (!hasFFI) {
+			try {
+				callHostSync("sessionClearStorageData", {
+					partition: this.partition,
+					types: typesArray,
+				});
+			} catch {
+				// The host bridge may not be installed yet (init).
+			}
+			return;
+		}
 		native_.symbols.sessionClearStorageData(
 			toCString(this.partition),
 			toCString(JSON.stringify(typesArray)),
@@ -3436,14 +3683,13 @@ const webviewDecideNavigation = new JSCallback(
 	},
 );
 
-const webviewEventHandler = (id: number, eventName: string, detail: string) => {
+/**
+ * Delivers a webview event to the SDK's event emitter. Shared by the desktop
+ * native callback and the Android host bridge, so `webview.on(...)` sees the
+ * same names and payloads on both platforms.
+ */
+export const emitWebviewEvent = (id: number, eventName: string, detail: string) => {
 	BrowserView.ensureWrapped(id);
-
-	core_.symbols.dispatchHostWebviewEvent(
-		id,
-		toCString(eventName),
-		toCString(detail),
-	);
 
 	const eventMap: Record<string, string> = {
 		"will-navigate": "willNavigate",
@@ -3460,6 +3706,7 @@ const webviewEventHandler = (id: number, eventName: string, detail: string) => {
 		"load-started": "loadStarted",
 		"load-committed": "loadCommitted",
 		"load-finished": "loadFinished",
+		"load-failed": "loadFailed",
 	};
 
 	const mappedName = eventMap[eventName];
@@ -3470,13 +3717,6 @@ const webviewEventHandler = (id: number, eventName: string, detail: string) => {
 		: undefined;
 
 	if (!handler) {
-		// console.error(
-		// 	"[webviewEventHandler] No handler found for event:",
-		// 	eventName,
-		// 	"(mapped to:",
-		// 	mappedName,
-		// 	")",
-		// );
 		return { success: false };
 	}
 
@@ -3508,6 +3748,22 @@ const webviewEventHandler = (id: number, eventName: string, detail: string) => {
 	// global event
 	electrobunEventEmitter.emitEvent(event);
 	electrobunEventEmitter.emitEvent(event, id);
+};
+
+const webviewEventHandler = (id: number, eventName: string, detail: string) => {
+	BrowserView.ensureWrapped(id);
+
+	// Desktop forwards the event into a `<electrobun-webview>` tag too; Android
+	// has no tag host, so the host bridge only needs the JS event side.
+	if (hasFFI) {
+		core_.symbols.dispatchHostWebviewEvent(
+			id,
+			toCString(eventName),
+			toCString(detail),
+		);
+	}
+
+	emitWebviewEvent(id, eventName, detail);
 };
 
 const webviewEventJSCallback = new JSCallback(

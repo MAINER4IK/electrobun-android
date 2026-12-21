@@ -24,6 +24,14 @@ export default {
 		new ElectrobunEvent<DetailData, {}>("did-commit-navigation", data),
 	domReady: (data: DetailData) =>
 		new ElectrobunEvent<DetailData, {}>("dom-ready", data),
+	loadStarted: (data: DetailData) =>
+		new ElectrobunEvent<DetailData, {}>("load-started", data),
+	loadCommitted: (data: DetailData) =>
+		new ElectrobunEvent<DetailData, {}>("load-committed", data),
+	loadFinished: (data: DetailData) =>
+		new ElectrobunEvent<DetailData, {}>("load-finished", data),
+	loadFailed: (data: DetailData) =>
+		new ElectrobunEvent<DetailData, {}>("load-failed", data),
 	newWindowOpen: (data: NewWindowOpenData) =>
 		new ElectrobunEvent<NewWindowOpenData, {}>("new-window-open", data),
 	hostMessage: (data: DetailData) =>

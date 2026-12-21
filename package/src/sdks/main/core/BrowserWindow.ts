@@ -5,6 +5,7 @@ import { type Pointer } from "bun:ffi";
 import { BuildConfig } from "./BuildConfig";
 import { type RPCWithTransport } from "../../../shared/rpc.js";
 import { WGPUView } from "./WGPUView";
+import { IS_ANDROID } from "../../../shared/platform";
 
 const buildConfig = BuildConfig.getSync();
 ffi.request.setExitOnLastWindowClosed({
@@ -387,8 +388,10 @@ export class BrowserWindow<T extends RPCWithTransport = RPCWithTransport> {
 	}
 
 	setPosition(x: number, y: number) {
-		this.frame.x = x;
-		this.frame.y = y;
+		if (!IS_ANDROID) {
+			this.frame.x = x;
+			this.frame.y = y;
+		}
 		return ffi.request.setWindowPosition({ winId: this.id, x, y });
 	}
 
@@ -406,13 +409,15 @@ export class BrowserWindow<T extends RPCWithTransport = RPCWithTransport> {
 	}
 
 	setSize(width: number, height: number) {
-		this.frame.width = width;
-		this.frame.height = height;
+		if (!IS_ANDROID) {
+			this.frame.width = width;
+			this.frame.height = height;
+		}
 		return ffi.request.setWindowSize({ winId: this.id, width, height });
 	}
 
 	setFrame(x: number, y: number, width: number, height: number) {
-		this.frame = { x, y, width, height };
+		if (!IS_ANDROID) this.frame = { x, y, width, height };
 		return ffi.request.setWindowFrame({ winId: this.id, x, y, width, height });
 	}
 

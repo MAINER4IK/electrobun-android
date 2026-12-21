@@ -3,7 +3,7 @@ import { electrobunEventEmitter } from "../events/eventEmitter";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, posix, resolve, win32 } from "node:path";
 import { lstatSync, readFileSync } from "node:fs";
-import { OS, type SupportedOS } from "../../../shared/platform";
+import { OS, IS_ANDROID, type SupportedOS } from "../../../shared/platform";
 import { decodeDialogPaths } from "../../../shared/dialog-paths";
 import { isBuildEnvironment } from "../../../shared/naming";
 import {
@@ -110,6 +110,16 @@ export const showNotification = (options: NotificationOptions): string => {
 	return normalized.id;
 };
 
+/** Posts a notification and waits for the Android host to accept it. */
+export const showNotificationAsync = async (options: NotificationOptions): Promise<string> => {
+	if (!IS_ANDROID) return showNotification(options);
+	const normalized = normalizeNotificationOptions(options);
+	await (ffi.request as unknown as {
+		postNotification(params: typeof normalized): Promise<string>;
+	}).postNotification(normalized);
+	return normalized.id;
+};
+
 /** Listen for notification clicks while this process is running. */
 export const onNotificationClick = (
 	callback: (notification: NotificationClick) => void,
@@ -119,8 +129,8 @@ export const onNotificationClick = (
 export const notificationCapabilities = Object.freeze({
 	// The native module imports Utils during bootstrap. Read its negotiated
 	// capabilities only after the entry point has finished loading.
-	get clickEvents() { return hasNotificationCallbacks; },
-	get foregroundPresentation() { return hasNotificationCallbacks; },
+	get clickEvents() { return IS_ANDROID || hasNotificationCallbacks; },
+	get foregroundPresentation() { return IS_ANDROID || hasNotificationCallbacks; },
 });
 
 let isQuitting = false;
@@ -179,10 +189,10 @@ export const quitAfterApproval = (
 	activeQuitApproval = null;
 	isQuitting = true;
 	try {
-		if (native) {
+		if (native || IS_ANDROID) {
 			ffi.request.quitGracefully({ code, timeoutMs: 5000 });
 		} else {
-			process.exit(code);
+			_originalProcessExit(code);
 		}
 	} catch (error) {
 		isQuitting = false;
@@ -199,8 +209,10 @@ export const quit = (code = 0): boolean => {
 
 // Override process.exit so that calling it triggers proper native cleanup
 const _originalProcessExit = process.exit;
+/** Immediate process exit without the SDK quit sequence (used by the mobile host). */
+export const exitProcess = _originalProcessExit;
 process.exit = ((code?: number) => {
-	if (native) {
+	if (native || IS_ANDROID) {
 		if (isQuitting) {
 			ffi.request.quitGracefully({ code: code ?? 0, timeoutMs: 0 });
 			return;
@@ -225,13 +237,13 @@ export const openFileDialog = async (
 			startingFolder: "~/",
 			allowedFileTypes: "*",
 			canChooseFiles: true,
-			canChooseDirectory: true,
+			canChooseDirectory: !IS_ANDROID,
 			allowsMultipleSelection: true,
 		},
 		...opts,
 	};
 
-	const result = await ffi.request.openFileDialog({
+	const result: unknown = await ffi.request.openFileDialog({
 		startingFolder: optsWithDefault.startingFolder,
 		allowedFileTypes: optsWithDefault.allowedFileTypes,
 		canChooseFiles: optsWithDefault.canChooseFiles,
@@ -239,7 +251,29 @@ export const openFileDialog = async (
 		allowsMultipleSelection: optsWithDefault.allowsMultipleSelection,
 	});
 
-	return decodeDialogPaths(result);
+	const paths = decodeDialogPaths(
+		typeof result === "string" ? result : JSON.stringify(result ?? []),
+	);
+	if (!IS_ANDROID) return paths;
+	if (optsWithDefault.canChooseDirectory) return paths;
+
+	// Android's document picker returns content:// URIs. Copy them into the app
+	// cache so Bun can read the selected files like any other local path.
+	return Promise.all(
+		paths.map(async (entry) => {
+			if (!entry.startsWith("content://")) return entry;
+			try {
+				const copied = await (ffi.request as any).filesCopyToCache({
+					uri: entry,
+				});
+				return typeof copied?.path === "string" && copied.path.length > 0
+					? copied.path
+					: entry;
+			} catch {
+				return entry;
+			}
+		}),
+	);
 };
 
 export type MessageBoxOptions = {
@@ -296,7 +330,7 @@ export const showMessageBox = async (
 		cancelId = -1,
 	} = opts;
 
-	const response = ffi.request.showMessageBox({
+	const response = await ffi.request.showMessageBox({
 		type,
 		title,
 		message,
@@ -306,7 +340,7 @@ export const showMessageBox = async (
 		cancelId,
 	});
 
-	return { response };
+	return { response: typeof response === "number" ? response : Number(response ?? 0) };
 };
 
 // ============================================================================
@@ -412,7 +446,13 @@ export const clipboardAvailableFormats = (): string[] => {
 // Paths API — cross-platform OS directories and app-scoped directories
 // ============================================================================
 
-const home = homedir();
+const home = IS_ANDROID
+	? process.env["HOME"] || process.env["ELECTROBUN_ANDROID_STORAGE"] || homedir()
+	: homedir();
+
+function androidStorageDir(): string {
+	return process.env["ELECTROBUN_ANDROID_STORAGE"] || home;
+}
 
 function getLinuxXdgUserDirs(): Record<string, string> {
 	try {
@@ -460,6 +500,18 @@ interface RuntimeVersionInfo {
 let _versionInfo: RuntimeVersionInfo | undefined;
 function getVersionInfo(): RuntimeVersionInfo {
 	if (_versionInfo) return _versionInfo;
+	if (IS_ANDROID) {
+		const env = process.env;
+		_versionInfo = {
+			identifier: env["ELECTROBUN_ANDROID_APP_ID"]?.trim() || "electrobun-android",
+			channel: env["ELECTROBUN_ANDROID_CHANNEL"]?.trim() || "dev",
+			version: env["ELECTROBUN_ANDROID_VERSION"]?.trim() || "0.0.0",
+			hash: env["ELECTROBUN_ANDROID_BUILD_HASH"]?.trim() || "unknown",
+			name: env["ELECTROBUN_ANDROID_APP_NAME"]?.trim() || "",
+			displayName: env["ELECTROBUN_ANDROID_DISPLAY_NAME"]?.trim() || "",
+		};
+		return _versionInfo;
+	}
 	try {
 		const resourcesDir = "Resources";
 		const raw = readFileSync(join("..", resourcesDir, "version.json"), "utf-8");
@@ -574,6 +626,7 @@ function getInstalledRootName(): string {
 }
 
 function getAppDataDir(): string {
+	if (IS_ANDROID) return androidStorageDir();
 	switch (OS) {
 		case "macos":
 			return join(home, "Library", "Application Support");
@@ -588,6 +641,13 @@ function getAppDataDir(): string {
 }
 
 function getCacheDir(): string {
+	if (IS_ANDROID) {
+		return (
+			process.env["ELECTROBUN_ANDROID_CACHE_DIR"] ||
+			process.env["TMPDIR"] ||
+			join(androidStorageDir(), "cache")
+		);
+	}
 	switch (OS) {
 		case "macos":
 			return join(home, "Library", "Caches");
@@ -599,6 +659,7 @@ function getCacheDir(): string {
 }
 
 function getLogsDir(): string {
+	if (IS_ANDROID) return join(androidStorageDir(), "logs");
 	switch (OS) {
 		case "macos":
 			return join(home, "Library", "Logs");
@@ -620,6 +681,7 @@ function getLinuxXdgRoot(variable: string, fallback: string): string {
 }
 
 function getConfigDir(): string {
+	if (IS_ANDROID) return join(androidStorageDir(), "config");
 	switch (OS) {
 		case "macos":
 			return join(home, "Library", "Application Support");
@@ -636,6 +698,7 @@ function getUserDir(
 	xdgKey: string,
 	fallbackName: string,
 ): string {
+	if (IS_ANDROID) return join(home, fallbackName);
 	switch (OS) {
 		case "macos":
 			return join(home, macName);

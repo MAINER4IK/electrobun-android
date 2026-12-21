@@ -2,6 +2,7 @@ import { CString, dlopen, FFIType, ptr, suffix } from "bun:ffi";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { UpdaterConfiguration, UpdaterEvents, UpdaterNative, UpdaterResponse, UpdaterState } from "../core/UpdaterClient";
+import { IS_ANDROID } from "../../../shared/platform";
 
 const descriptors = {
 	updaterConfigure: { args: [FFIType.cstring], returns: FFIType.bool },
@@ -30,6 +31,7 @@ export function updaterConfiguration(): UpdaterConfiguration {
 
 function requireLibrary(): Library {
 	if (stopped) throw new Error("The updater has been shut down");
+	if (IS_ANDROID) throw new Error("The native core updater is unavailable on Android; app updates are not implemented on this platform");
 	if (!library) throw new Error("The native core updater is unavailable; rebuild the app with an updater-enabled Electrobun core");
 	return library;
 }
@@ -43,6 +45,7 @@ function readOwned<T>(api: Library, pointer: ReturnType<Library["symbols"]["upda
 export const updaterNative: UpdaterNative = {
 	configure(configuration): boolean {
 		if (stopped) return false;
+		if (IS_ANDROID) return false;
 		if (!library) {
 			try { library = dlopen(join(configuration.exeDir, filename), descriptors); }
 			catch { return false; }

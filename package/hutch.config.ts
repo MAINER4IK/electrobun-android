@@ -115,7 +115,8 @@ export default {
 			"hutch scripts/test-windows-ui-native.js --require-native-wrapper",
 		"test:installer-ui":
 			"node scripts/run-bun-test.js src/shared/windows-installer-progress.test.ts",
-		"test:unit": `node scripts/run-bun-test.js src/shared src/browser/hostSocketLimits.test.ts src/browser/ui src/sdks/main src/config src/preload && ${nativeUnitFixtureCommands}`,
+		"test:unit": `node scripts/run-bun-test.js src/shared src/browser/hostSocketLimits.test.ts src/browser/ui src/sdks/main src/config src/mobile src/preload && ${nativeUnitFixtureCommands}`,
+		"test:mobile": "node scripts/run-bun-test.js src/mobile",
 		"test:unit-native": `node scripts/run-bun-test.js ${nativeUnitTestFiles.join(" ")} && ${nativeUnitFixtureCommands}`,
 		"test:warren": "node scripts/run-bun-test.js src/shared/warren/reactive.test.ts src/shared/warren/reactive-containment.test.ts src/shared/warren/reactive-scheduling.test.ts src/browser/ui/__tests__/dom.test.ts",
 		"test:warren:browser": "node --test scripts/warren-dom.browser.test.mjs",

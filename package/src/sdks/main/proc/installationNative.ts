@@ -11,7 +11,10 @@ let library: ReturnType<typeof dlopen<typeof descriptors>> | null | undefined;
 function load() {
 	if (library !== undefined) return library;
 	const filename = process.platform === "win32" ? "ElectrobunCore.dll" : `libElectrobunCore.${suffix}`;
-	const candidates = new Set([join(process.cwd(), filename)]);
+	const candidates = new Set<string>();
+	const androidLibrary = process.env["ELECTROBUN_ANDROID_CORE_LIB"]?.trim();
+	if (androidLibrary) candidates.add(androidLibrary);
+	candidates.add(join(process.cwd(), filename));
 	if (process.argv0) candidates.add(join(dirname(process.argv0), filename));
 	for (const candidate of candidates) {
 		try { return library = dlopen(candidate, descriptors); } catch {}

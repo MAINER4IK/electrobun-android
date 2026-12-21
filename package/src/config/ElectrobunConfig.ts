@@ -4,6 +4,7 @@
  */
 
 import type { WindowsWebView2Permission } from "./windowsPermissions";
+import type { AndroidBuildConfig } from "../mobile/types.js";
 
 /** Values that can be embedded in an installer or supplied in install.json. */
 export type InstallerJSONValue =
@@ -199,19 +200,6 @@ export interface ElectrobunConfig {
 	 * Build configuration options
 	 */
 	build?: {
-		/** Experimental mobile targets. File paths are relative to the project. */
-		mobile?: {
-			/** Zig or Rust mobile source, compiled into a native library. */
-			entrypoint?: string;
-			/** Self-contained page for system WebView UI. Spark defaults to GPU UI. */
-			webview?: string;
-			/** Opaque 1024 × 1024 PNG for distribution. */
-			icon?: string;
-			buildNumber?: number;
-			/** iOS entitlements plist and PrivacyInfo.xcprivacy. */
-			entitlements?: string;
-			privacyManifest?: string;
-		};
 		/**
 		 * Main process implementation to build and package.
 		 * - "bun": bundle and run the Bun main process entrypoint
@@ -720,6 +708,16 @@ export interface ElectrobunConfig {
 			 */
 			icon?: string;
 		};
+
+		/**
+		 * Android build configuration. Enable mobile builds with
+		 * `electrobun android build`.
+		 *
+		 * Mobile builds reuse this project's `build.views` and `build.copy`
+		 * inputs, bundle them with the same view bundler, and wrap them in a
+		 * generated native Android host using the system WebView.
+		 */
+		android?: AndroidBuildConfig;
 	};
 
 	/**

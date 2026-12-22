@@ -447,7 +447,7 @@ export const clipboardAvailableFormats = (): string[] => {
 // ============================================================================
 
 const home = IS_ANDROID
-	? process.env["HOME"] || process.env["ELECTROBUN_ANDROID_STORAGE"] || homedir()
+	? process.env["ELECTROBUN_ANDROID_STORAGE"] || process.env["HOME"] || homedir()
 	: homedir();
 
 function androidStorageDir(): string {

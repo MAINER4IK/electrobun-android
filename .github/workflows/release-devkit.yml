@@ -110,7 +110,7 @@ jobs:
           for file in "${files[@]}"; do
             test -s "$file" || { echo "Missing or empty devkit file: $file" >&2; exit 1; }
           done
-          bun -e 'const m = await Bun.file("native-devkit.json").json(); if (m.product?.version !== "2.0.9-beta.39") throw new Error("Unexpected product.version: " + m.product?.version); if (m.toolchains?.bun?.defaultVersion !== "1.5.0") throw new Error("Unexpected bun version: " + m.toolchains?.bun?.defaultVersion);'
+          bun -e 'const m = await Bun.file("native-devkit.json").json(); const p = await Bun.file("../package.json").json(); if (m.product?.version !== p.version) throw new Error("Unexpected product.version: " + m.product?.version); if (m.toolchains?.bun?.defaultVersion !== "1.5.0") throw new Error("Unexpected bun version: " + m.toolchains?.bun?.defaultVersion);'
 
       - name: Archive devkit
         shell: bash

@@ -88,7 +88,7 @@ describe("private devkit source contract", () => {
 				JSON.stringify(manifest),
 			);
 
-			for (const directory of ["browser", "config", "preload", "shared"]) {
+			for (const directory of ["browser", "config", "mobile", "preload", "shared"]) {
 				cpSync(join(packageDir, "src", directory), join(projectedApi, directory), {
 					recursive: true,
 				});

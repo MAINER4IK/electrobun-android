@@ -31,7 +31,7 @@ async function initializeSdkWakeup(versions, fd = 42) {
   // Exercise the actual SDK initialization without loading the desktop GUI or
   // its FFI library. A compatibility version must not select a polling loop.
   const source = (await readFile(join(packageRoot, "src", "sdks", "main", "proc", "native.ts"), "utf8")).replace(/\r\n/g, "\n");
-  const start = source.indexOf("if (core) {\n\tconst wakeupReadFd");
+  const start = source.indexOf("if (core && hasFFI) {\n\tconst wakeupReadFd");
   const end = source.indexOf("\nconst _ffiImpl =", start);
   assert.ok(start >= 0 && end > start, "SDK host message initialization must be present");
   const state = { polling: 0, drains: 0, destroyed: false, streamOptions: null, duplicated: 0, listeners: new Map() };
@@ -41,6 +41,7 @@ async function initializeSdkWakeup(versions, fd = 42) {
   };
   runInNewContext(source.slice(start, end).replace(": Socket | undefined", ""), {
     core: true,
+    hasFFI: true,
     core_: { symbols: { getHostMessageWakeupReadFD: () => fd, duplicateHostMessageWakeupReadFD: () => { state.duplicated++; return fd + 1; } } },
     process: { versions },
     Socket: class { constructor(options) { state.streamOptions = { ...options }; return stream; } },

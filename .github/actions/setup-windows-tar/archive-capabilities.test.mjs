@@ -8,8 +8,10 @@ import test from "node:test";
 import { systemTarBinary } from "../../../package/scripts/windows-tar.mjs";
 
 // Replacement-tool qualification added for the Namespace Windows rollout.
-// This new Chinese absolute-path fixture belongs to setup; all preexisting
-// product regressions remain in package/scripts/windows-tar.test.mjs.
+// UCRT64 bsdtar does not round-trip Unicode argv through its narrow main().
+// Exercise the Unicode path via cwd and relative names, and absolute paths in
+// an ASCII fixture directory. Product regressions remain in
+// package/scripts/windows-tar.test.mjs.
 // Independently encoded with Python's tarfile/lzma/bz2 standard libraries.
 // Both archives contain outer/payload.txt with "vendored payload\n"; the
 // extractor under test is not used to generate these fixtures.
@@ -38,19 +40,30 @@ test("Windows native tar extracts independent xz and bzip2 fixtures with CEF com
   const env = gitTarFirstEnvironment();
   const tar = systemTarBinary();
   const root = await mkdtemp(join(tmpdir(), "electrobun tar 用戶 é [fixture] "));
+  const absoluteRoot = await mkdtemp(join(tmpdir(), "electrobun-tar-absolute-"));
   try {
     for (const format of compressedFixtures) {
-      const archive = join(root, `cold archive [fixture].${format.ext}`);
-      await writeFile(archive, Buffer.from(format.base64, "base64"));
+      const archiveName = `cold archive [fixture].${format.ext}`;
+      const bytes = Buffer.from(format.base64, "base64");
+      await writeFile(join(root, archiveName), bytes);
+      await writeFile(join(absoluteRoot, archiveName), bytes);
       for (const absolute of [false, true]) {
         const output = `${format.ext}-${absolute ? "absolute" : "relative"}`;
-        await mkdir(join(root, output));
-        runTar(tar, [`-x${format.compression}f`, archive, "--strip-components=1", "-C", absolute ? join(root, output) : output], root, env);
-        assert.equal(await readFile(join(root, output, "payload.txt"), "utf8"), "vendored payload\n");
-        assert.equal(existsSync(join(root, output, "outer")), false, "the leading CEF-style directory must be stripped");
+        const directory = absolute ? absoluteRoot : root;
+        await mkdir(join(directory, output));
+        runTar(tar, [
+          `-x${format.compression}f`,
+          absolute ? join(absoluteRoot, archiveName) : archiveName,
+          "--strip-components=1",
+          "-C",
+          absolute ? join(absoluteRoot, output) : output,
+        ], directory, env);
+        assert.equal(await readFile(join(directory, output, "payload.txt"), "utf8"), "vendored payload\n");
+        assert.equal(existsSync(join(directory, output, "outer")), false, "the leading CEF-style directory must be stripped");
       }
     }
   } finally {
     await rm(root, { recursive: true, force: true });
+    await rm(absoluteRoot, { recursive: true, force: true });
   }
 });

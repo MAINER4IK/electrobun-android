@@ -28,6 +28,22 @@ jobs:
         with:
           bun-version: 1.5.0
 
+      - name: Set up Node
+        if: runner.os == 'Windows'
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.1'
+
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Set up native Windows archive tooling
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/setup-windows-tar
+
       - name: Install Linux native build dependencies
         if: runner.os == 'Linux'
         shell: bash
@@ -36,6 +52,41 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             cmake pkg-config build-essential \
             libgtk-3-dev libwebkit2gtk-4.1-dev libpipewire-0.3-dev
+
+      # Кэшируем входы компиляции, но не готовый dist или результаты проверок.
+      - name: Cache CEF vendor directory
+        uses: actions/cache@v5
+        with:
+          path: package/vendors/cef
+          key: devkit-cef-v1-${{ matrix.runner }}-${{ matrix.platform }}-${{ hashFiles('package/src/shared/cef-version.ts') }}
+
+      - name: Cache core build dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            package/vendors/zig
+            package/vendors/zig-asar
+            package/vendors/zig-bsdiff
+            package/vendors/zig-zstd
+            package/vendors/wgpu
+          key: devkit-dependencies-v1-${{ matrix.runner }}-${{ matrix.platform }}-${{ hashFiles('package/src/shared/build-dependencies.ts') }}
+
+      - name: Configure Zig compiler cache
+        shell: bash
+        run: echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/electrobun-zig-cache" >> "$GITHUB_ENV"
+
+      - name: Cache Zig compiler outputs
+        uses: actions/cache@v5
+        with:
+          path: |
+            ${{ runner.temp }}/electrobun-zig-cache
+            package/src/core/.zig-cache
+            package/src/ui-core/.zig-cache
+            package/src/launcher/.zig-cache
+            package/src/extractor/.zig-cache
+          key: devkit-zig-v1-${{ matrix.runner }}-${{ matrix.platform }}-${{ hashFiles('package/src/shared/build-dependencies.ts') }}-${{ github.sha }}
+          restore-keys: |
+            devkit-zig-v1-${{ matrix.runner }}-${{ matrix.platform }}-${{ hashFiles('package/src/shared/build-dependencies.ts') }}-
 
       - name: Build Electrobun devkit
         shell: bash

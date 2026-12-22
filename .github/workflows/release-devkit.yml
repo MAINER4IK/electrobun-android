@@ -14,11 +14,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: windows-2022, platform: win-x64 }
-          - { runner: ubuntu-24.04, platform: linux-x64 }
-          - { runner: macos-26, platform: macos-arm64 }
+          - { runner: windows-2022, platform: win-x64, timeout: 90 }
+          - { runner: ubuntu-24.04, platform: linux-x64, timeout: 45 }
+          - { runner: macos-15, platform: macos-arm64, timeout: 45 }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.timeout }}
     steps:
       - uses: actions/checkout@v5
         with:

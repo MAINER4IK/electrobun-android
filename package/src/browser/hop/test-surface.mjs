@@ -55,6 +55,7 @@ review('Bun named runtime exports', [
   partial: 'GpuWindow Utils Dock PATHS BuildConfig app',
   bundledPageRPC: 'createRPC defineElectrobunRPC',
   bunTransport: 'Socket',
+  mobile: 'Android',
   dawnOnly: 'WGPUView WGPU webgpu WGPUBridge',
   bunnyEars: 'Carrots',
 })
@@ -65,4 +66,5 @@ review('Bun Utils', names(read('main/core/Utils.ts'), /^export (?:const|function
   lifecycleDifferences: 'requestQuitApproval cancelQuitApproval quitAfterApproval',
   desktopNotifications: 'onNotificationClick notificationCapabilities',
   hostOwned: 'resolveInstalledRootNameForPaths',
+  mobile: 'showNotificationAsync exitProcess',
 })

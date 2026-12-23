@@ -15,6 +15,11 @@ import {
 } from "../dom";
 import { createStubRoot, StubComment, StubElement, StubText } from "./domStub";
 
+function settle(): Promise<void> {
+	// Host-turn budget exhaustion defers settlement to a macrotask.
+	return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 function mount(app: () => unknown): {
 	container: StubElement;
 	document: ReturnType<typeof createStubRoot>["document"];
@@ -244,7 +249,7 @@ describe("DOM renderer", () => {
 		expect(container.childNodes.length).toBe(0);
 	});
 
-	test("For reconciles keyed rows: identity preserved across reorder", () => {
+	test("For reconciles keyed rows: identity preserved across reorder", async () => {
 		const [state, setState] = store({ items: ["a", "b", "c"] });
 		const { container } = mount(() =>
 			jsx("ul", {
@@ -260,6 +265,7 @@ describe("DOM renderer", () => {
 		const [liA, liB, liC] = ul!.children;
 
 		setState((s) => s.items.reverse());
+		await settle();
 		expect(ul!.children.map((li) => li.textContent)).toEqual(["c", "b", "a"]);
 		// Same DOM nodes, moved — not rebuilt.
 		expect(ul!.children[0]).toBe(liC!);
@@ -267,7 +273,7 @@ describe("DOM renderer", () => {
 		expect(ul!.children[2]).toBe(liA!);
 	});
 
-	test("For adds and removes rows; fallback flips on empty", () => {
+	test("For adds and removes rows; fallback flips on empty", async () => {
 		const [state, setState] = store({ items: ["x"] });
 		const { container } = mount(() =>
 			jsx("div", {
@@ -284,12 +290,14 @@ describe("DOM renderer", () => {
 		setState((s) => {
 			s.items.length = 0;
 		});
+		await settle();
 		expect(div!.children[0]!.tagName).toBe("i");
 		setState((s) => s.items.push("y", "z"));
+		await settle();
 		expect(div!.children.map((el) => el.textContent)).toEqual(["y", "z"]);
 	});
 
-	test("For row index accessor is reactive", () => {
+	test("For row index accessor is reactive", async () => {
 		const [state, setState] = store({ items: ["a", "b"] });
 		const { container } = mount(() =>
 			jsx("div", {
@@ -304,6 +312,7 @@ describe("DOM renderer", () => {
 		const [div] = container.children;
 		expect(div!.textContent).toBe("a0b1");
 		setState((s) => s.items.reverse());
+		await settle();
 		expect(div!.textContent).toBe("b0a1");
 	});
 
@@ -467,7 +476,7 @@ describe("DOM renderer", () => {
 		});
 	}
 
-	test("JSX key attribute reaches For via the transform's third argument", () => {
+	test("JSX key attribute reaches For via the transform's third argument", async () => {
 		// <For key={fn}> transpiles to jsx(For, props, fn) — key must land
 		// back in props or reconciliation silently degrades to item identity.
 		const [state, setState] = store({ items: [{ n: 1 }, { n: 2 }] });
@@ -487,6 +496,7 @@ describe("DOM renderer", () => {
 		const [div] = container.children;
 		const [span1] = div!.children;
 		setState((s) => s.items.reverse());
+		await settle();
 		// Fresh objects each read: only a working key preserves identity.
 		expect(div!.children[1]).toBe(span1!);
 	});
@@ -696,7 +706,7 @@ describe("DOM renderer", () => {
 		expect(container.childNodes.length).toBe(0);
 	});
 
-	test("dynamic region rebuild tears down row state (no leaked comments)", () => {
+	test("dynamic region rebuild tears down row state (no leaked comments)", async () => {
 		setDevMode(false);
 		try {
 			const [state, setState] = store({ items: ["a", "b", "c"] });
@@ -717,6 +727,7 @@ describe("DOM renderer", () => {
 			setState((s) => {
 				s.items = ["b"];
 			});
+			await settle();
 			expect(div!.textContent).toBe("b");
 			expect(countComments()).toBeLessThan(before);
 			// Text nodes from removed rows are gone.

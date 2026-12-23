@@ -693,6 +693,10 @@ jobs:
           security find-identity -v -p codesigning build.keychain
           rm certificate.p12
 
+      - name: Seed verified Hutch toolchains from vendored compilers
+        run: node ../package/scripts/hutch-toolchain-cache.mjs
+        working-directory: kitchen
+
       - name: Install Kitchen dependencies
         run: hutch run install
         working-directory: kitchen
@@ -818,7 +822,7 @@ jobs:
 
       - name: Test release toolchain provenance contract
         if: (matrix.platform == 'darwin' && matrix.arch == 'arm64') || (matrix.platform != 'darwin' && matrix.arch == 'x64')
-        run: node --test ../package/scripts/verify-release-toolchain.test.mjs
+        run: node --test ../package/scripts/verify-release-toolchain.test.mjs ../package/scripts/hutch-toolchain-cache.test.mjs
         working-directory: kitchen
 
       # Every Windows release uses the Azure Public Trust identity. Missing

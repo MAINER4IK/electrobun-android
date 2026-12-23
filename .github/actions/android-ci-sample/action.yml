@@ -1,0 +1,57 @@
+name: Android CI sample
+description: Write a small web-only Electrobun project that CI builds for Android
+
+# The Android jobs need a project to build. A generated sample keeps CI
+# independent of the desktop samples and needs no `build.android.bun` runtime
+# download. Every block-scalar line is indented with spaces: YAML rejects tabs
+# as indentation, so the fixture sources below use spaces too.
+
+runs:
+  using: composite
+  steps:
+    - name: Write the sample project
+      shell: bash
+      run: |
+        sample="$RUNNER_TEMP/android-sample"
+        rm -rf "$sample"
+        mkdir -p "$sample/src/mainview"
+        cat > "$sample/electrobun.config.ts" <<'CONFIG'
+        export default {
+            app: {
+                name: "Android CI",
+                identifier: "dev.electrobun.androidci",
+                version: "1.0.0",
+            },
+            build: {
+                views: {
+                    mainview: {
+                        entrypoint: "src/mainview/index.ts",
+                    },
+                },
+                copy: {
+                    "src/mainview/index.html": "views/mainview/index.html",
+                },
+                android: {
+                    displayName: "Android CI",
+                    packageId: "dev.electrobun.androidci",
+                    minSdk: 24,
+                    targetSdk: 36,
+                    orientation: "portrait",
+                    abis: ["arm64-v8a"],
+                },
+            },
+        };
+        CONFIG
+        cat > "$sample/src/mainview/index.html" <<'HTML'
+        <!doctype html>
+        <html>
+            <body>
+                <h1>Android CI</h1>
+                <script type="module" src="./index.js"></script>
+            </body>
+        </html>
+        HTML
+        cat > "$sample/src/mainview/index.ts" <<'TS'
+        document.body.dataset.ci = "ok";
+        TS
+        echo "ANDROID_CI_SAMPLE=$sample" >> "$GITHUB_ENV"

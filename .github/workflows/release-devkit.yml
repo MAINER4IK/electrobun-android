@@ -1,6 +1,8 @@
 name: Release Devkit
 
 on:
+  push:
+    tags: ['v*']
   workflow_dispatch:
 
 # CI exercises Bun; Cottontail remains available in shipped artifacts.

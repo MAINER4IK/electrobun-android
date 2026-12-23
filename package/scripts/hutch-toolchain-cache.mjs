@@ -22,6 +22,7 @@ import {
 	mkdirSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	renameSync,
 	rmSync,
 	statSync,
@@ -540,11 +541,19 @@ export function seedHutchToolchainCache({
 	return results;
 }
 
+function canonicalPath(path) {
+	try {
+		return realpathSync(path);
+	} catch {
+		return resolve(path);
+	}
+}
+
 function isMainModule() {
 	const entry = process.argv[1];
 	if (!entry) return false;
 	try {
-		return resolve(entry) === fileURLToPath(import.meta.url);
+		return canonicalPath(entry) === canonicalPath(fileURLToPath(import.meta.url));
 	} catch {
 		return false;
 	}

@@ -16,6 +16,7 @@ import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { selectHutchBinary } from "../../package/scripts/hutch-launcher.mjs";
+import { seedHutchToolchainCache } from "../../package/scripts/hutch-toolchain-cache.mjs";
 import { captureKitchenHangDiagnostics } from "./kitchen-hang-diagnostics";
 import { createFullscreenPhaseWatcher } from "./kitchen-fullscreen-watch";
 import {
@@ -554,7 +555,14 @@ function interruptedExitStatus(signal: NodeJS.Signals): number {
 	return 1;
 }
 
-export async function runKitchenMatrix(args: string[]): Promise<void> {
+export type KitchenMatrixRunOptions = {
+	seedToolchainCache?: boolean;
+};
+
+export async function runKitchenMatrix(
+	args: string[],
+	runOptions: KitchenMatrixRunOptions = {},
+): Promise<void> {
 	const options = parseKitchenMatrixArguments(args);
 	if (options.help) {
 		printHelp();
@@ -570,6 +578,22 @@ export async function runKitchenMatrix(args: string[]): Promise<void> {
 	);
 	for (const variant of variants) console.log(`  ${kitchenVariantKey(variant)}`);
 	if (options.list) return;
+
+	if (runOptions.seedToolchainCache) {
+		// Reuse the toolchains package/build.ts already vendored instead of
+		// making Hutch download the same compilers into its managed cache.
+		// Only the CLI opts in: in-process callers (unit tests) must not touch
+		// the real ~/.hutch cache.
+		try {
+			seedHutchToolchainCache({
+				packageDir: resolve(import.meta.dirname, "..", "..", "package"),
+			});
+		} catch (error) {
+			console.warn(
+				`[toolchain-cache] seed skipped: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+	}
 
 	const kitchenRoot = resolve(import.meta.dirname, "..");
 	const hutchBinary = selectHutchBinary();
@@ -657,7 +681,9 @@ export async function runKitchenMatrix(args: string[]): Promise<void> {
 }
 
 if (import.meta.main) {
-	runKitchenMatrix(process.argv.slice(2)).catch((error) => {
+	runKitchenMatrix(process.argv.slice(2), {
+		seedToolchainCache: true,
+	}).catch((error) => {
 		console.error(error instanceof Error ? error.message : String(error));
 		const status = (error as { status?: number | null })?.status;
 		process.exitCode =

@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseMobileArgs } from "../cli.js";
@@ -141,6 +141,10 @@ describe("project watcher", () => {
 		writeFileSync(join(root, "node_modules", "pkg", "index.js"), "two");
 		writeFileSync(join(root, "build", "mobile", "out.js"), "two");
 		writeFileSync(join(root, "src", "index.ts"), "two");
+		// Filesystem timestamp granularity on Windows can coalesce both writes
+		// into one fingerprint; force a distinct mtime so the change is observed.
+		const touched = new Date(Date.now() + 2000);
+		utimesSync(join(root, "src", "index.ts"), touched, touched);
 		const next = snapshotProject({ root, ignore: ["build"] });
 		expect(diffProjectSnapshots(previous, next)).toEqual(["src/index.ts"]);
 	});

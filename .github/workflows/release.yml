@@ -38,8 +38,8 @@ jobs:
           - { runner: ubuntu-24.04, platform: linux-x64 }
           - { runner: windows-2022, platform: windows-x64 }
     # Matrix labels describe the target; profiles select its execution host.
-    # Linux, ARM macOS, and x64 Windows use Namespace; Intel macOS and ARM Windows use GitHub.
-    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'namespace-profile-linux-x64' || matrix.runner == 'ubuntu-24.04-arm' && 'namespace-profile-linux-arm' || matrix.runner == 'macos-26' && 'namespace-profile-macos-arm' || matrix.runner == 'windows-2022' && 'namespace-profile-win-x64' || matrix.runner }}
+    # ARM macOS uses Namespace; Linux, Intel macOS, and Windows use GitHub-hosted runners.
+    runs-on: ${{ matrix.runner == 'macos-26' && 'namespace-profile-macos-arm' || matrix.runner }}
     timeout-minutes: 20
     env:
       HUTCH_NO_UPDATE_CHECK: '1'
@@ -63,7 +63,7 @@ jobs:
           cache: npm
           cache-dependency-path: package/package-lock.json
       - name: Set up native Windows archive tooling
-        if: matrix.runner == 'windows-2022' && runner.os == 'Windows' && runner.environment == 'self-hosted'
+        if: matrix.runner == 'windows-2022' && runner.os == 'Windows'
         uses: ./.github/actions/setup-windows-tar
       - uses: ./.github/actions/install-hutch
         with:
@@ -160,8 +160,8 @@ jobs:
             artifact_platform: win
 
     # Matrix labels describe the target; profiles select its execution host.
-    # Linux, ARM macOS, and x64 Windows use Namespace; Intel macOS and ARM Windows use GitHub.
-    runs-on: ${{ matrix.os == 'ubuntu-24.04' && 'namespace-profile-linux-x64;overrides.cache-tag=electrobun-linux-x64-build-v1' || matrix.os == 'ubuntu-24.04-arm' && 'namespace-profile-linux-arm;overrides.cache-tag=electrobun-linux-arm64-build-v1' || matrix.os == 'macos-26' && 'namespace-profile-macos-arm;overrides.cache-tag=electrobun-macos-arm64-native-v2' || matrix.os == 'windows-2022' && 'namespace-profile-win-x64;overrides.cache-tag=electrobun-windows-x64-native-v2' || matrix.os }}
+    # ARM macOS uses Namespace; Linux, Intel macOS, and Windows use GitHub-hosted runners.
+    runs-on: ${{ matrix.os == 'macos-26' && 'namespace-profile-macos-arm;overrides.cache-tag=electrobun-macos-arm64-native-v2' || matrix.os }}
 
     env:
       ELECTROBUN_WINDOWS_DESKTOP_BRIDGE: ${{ matrix.os == 'windows-2022' && '1' || '0' }}
@@ -171,6 +171,10 @@ jobs:
       EXPECTED_PAIRED_COTTONTAIL_VERSION: '0.7.3'
       EXPECTED_COTTONTAIL_VERSION: '0.7.3'
       EXPECTED_APP_COTTONTAIL_VERSION: '0.7.9-canary.1'
+      # Signing is optional in forks without Apple/Azure credentials.
+      HAS_MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE != '' }}
+      HAS_WINDOWS_SIGNING: ${{ vars.AZURE_CLIENT_ID != '' && vars.AZURE_TENANT_ID != '' && vars.AZURE_SUBSCRIPTION_ID != '' && vars.ELECTROBUN_AZURE_SIGNING_ENDPOINT != '' && vars.ELECTROBUN_AZURE_SIGNING_ACCOUNT_NAME != '' && vars.ELECTROBUN_AZURE_SIGNING_CERTIFICATE_PROFILE_NAME != '' }}
+      WINDOWS_SIGNING_REQUESTED: ${{ vars.AZURE_CLIENT_ID != '' || vars.AZURE_TENANT_ID != '' || vars.AZURE_SUBSCRIPTION_ID != '' || vars.ELECTROBUN_AZURE_SIGNING_ENDPOINT != '' || vars.ELECTROBUN_AZURE_SIGNING_ACCOUNT_NAME != '' || vars.ELECTROBUN_AZURE_SIGNING_CERTIFICATE_PROFILE_NAME != '' }}
 
     steps:
       - uses: actions/checkout@v6
@@ -196,7 +200,7 @@ jobs:
           cache-dependency-path: package/package-lock.json
 
       - name: Set up native Windows archive tooling
-        if: matrix.os == 'windows-2022' && runner.os == 'Windows' && runner.environment == 'self-hosted'
+        if: matrix.os == 'windows-2022' && runner.os == 'Windows'
         uses: ./.github/actions/setup-windows-tar
 
       - name: Verify native macOS runner architecture
@@ -220,7 +224,7 @@ jobs:
         run: node package/scripts/verify-release-version.mjs
 
       - name: Verify Windows desktop bridge
-        if: matrix.os == 'windows-2022'
+        if: matrix.os == 'windows-2022' && runner.environment == 'self-hosted'
         timeout-minutes: 5
         shell: pwsh
         run: ./scripts/namespace-windows/verify-bridge.ps1 -OutputDirectory "$env:RUNNER_TEMP/namespace-windows-bridge"
@@ -364,7 +368,7 @@ jobs:
             mesa-utils mesa-vulkan-drivers vulkan-tools
 
       - name: Configure Namespace compiler and dependency cache
-        if: matrix.platform == 'linux' || (runner.environment == 'self-hosted' && (matrix.os == 'macos-26' || matrix.os == 'windows-2022'))
+        if: runner.environment == 'self-hosted' && matrix.os == 'macos-26'
         uses: ./.github/actions/namespace-build-cache
         with:
           job: build
@@ -387,7 +391,7 @@ jobs:
           echo "version=$CEF_VER" >> $GITHUB_OUTPUT
 
       - name: Cache CEF vendor directory
-        if: matrix.platform != 'linux' && env.ELECTROBUN_NAMESPACE_BUILD_CACHE != '1'
+        if: env.ELECTROBUN_NAMESPACE_BUILD_CACHE != '1'
         uses: actions/cache@v5
         with:
           path: package/vendors/cef
@@ -396,7 +400,7 @@ jobs:
           key: cef-${{ runner.environment }}-${{ matrix.platform_name }}-${{ matrix.arch }}-${{ steps.cef-version.outputs.version }}${{ matrix.platform == 'darwin' && matrix.arch == 'x64' && format('-{0}', matrix.os) || '' }}
 
       - name: Cache core build dependencies
-        if: matrix.platform != 'linux' && env.ELECTROBUN_NAMESPACE_BUILD_CACHE != '1'
+        if: env.ELECTROBUN_NAMESPACE_BUILD_CACHE != '1'
         uses: actions/cache@v5
         with:
           path: |
@@ -408,7 +412,7 @@ jobs:
           key: core-build-dependencies-${{ matrix.platform_name }}-${{ matrix.arch }}-${{ hashFiles('package/src/shared/build-dependencies.ts') }}
 
       - name: Cache process_helper binary
-        if: matrix.platform != 'linux' && env.ELECTROBUN_NAMESPACE_BUILD_CACHE != '1'
+        if: env.ELECTROBUN_NAMESPACE_BUILD_CACHE != '1'
         uses: actions/cache@v5
         with:
           path: |
@@ -671,7 +675,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Install Apple Certificate
-        if: matrix.platform == 'darwin'
+        if: matrix.platform == 'darwin' && env.HAS_MACOS_CERTIFICATE == 'true'
         env:
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
@@ -820,7 +824,7 @@ jobs:
       # Every Windows release uses the Azure Public Trust identity. Missing
       # credentials or failed verification must stop publication.
       - name: Validate Windows signing settings
-        if: matrix.platform == 'win32'
+        if: matrix.platform == 'win32' && env.WINDOWS_SIGNING_REQUESTED == 'true'
         shell: pwsh
         env:
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
@@ -837,7 +841,7 @@ jobs:
           }
 
       - name: Prepare Windows signing tools
-        if: matrix.platform == 'win32'
+        if: matrix.platform == 'win32' && env.HAS_WINDOWS_SIGNING == 'true'
         shell: pwsh
         env:
           AZURE_CONFIG_DIR: ${{ runner.temp }}/electrobun-azure-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}
@@ -846,7 +850,7 @@ jobs:
           ./package/scripts/setup-windows-signing.ps1 -InstallAzureCli
 
       - name: Authenticate Windows signing identity
-        if: matrix.platform == 'win32'
+        if: matrix.platform == 'win32' && env.HAS_WINDOWS_SIGNING == 'true'
         uses: azure/login@v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -866,14 +870,14 @@ jobs:
           ELECTROBUN_APPLEID: ${{ matrix.platform == 'darwin' && secrets.ELECTROBUN_APPLEID || '' }}
           ELECTROBUN_APPLEIDPASS: ${{ matrix.platform == 'darwin' && secrets.ELECTROBUN_APPLEIDPASS || '' }}
           ELECTROBUN_TEAMID: ${{ matrix.platform == 'darwin' && secrets.ELECTROBUN_TEAMID || '' }}
-          ELECTROBUN_WINDOWS_CODESIGN: ${{ matrix.platform == 'win32' && '1' || '' }}
+          ELECTROBUN_WINDOWS_CODESIGN: ${{ matrix.platform == 'win32' && env.HAS_WINDOWS_SIGNING == 'true' && '1' || '' }}
           ELECTROBUN_WINDOWS_CERTIFICATE_THUMBPRINT: ''
           ELECTROBUN_AZURE_SIGNING_ENDPOINT: ${{ vars.ELECTROBUN_AZURE_SIGNING_ENDPOINT }}
           ELECTROBUN_AZURE_SIGNING_ACCOUNT_NAME: ${{ vars.ELECTROBUN_AZURE_SIGNING_ACCOUNT_NAME }}
           ELECTROBUN_AZURE_SIGNING_CERTIFICATE_PROFILE_NAME: ${{ vars.ELECTROBUN_AZURE_SIGNING_CERTIFICATE_PROFILE_NAME }}
 
       - name: Verify Windows Kitchen signatures
-        if: matrix.platform == 'win32'
+        if: matrix.platform == 'win32' && env.HAS_WINDOWS_SIGNING == 'true'
         run: node package/scripts/verify-windows-code-signing.mjs kitchen/build/${{ steps.release-type.outputs.env }}-win-${{ matrix.arch }}
 
       - name: Verify packaged Windows Kitchen installer
@@ -882,14 +886,17 @@ jobs:
         env:
           KITCHEN_CHANNEL: ${{ steps.release-type.outputs.env }}
           KITCHEN_ARCH: ${{ matrix.arch }}
+          REQUIRE_WINDOWS_SIGNING: ${{ env.HAS_WINDOWS_SIGNING == 'true' && '1' || '0' }}
         run: |
           $prefix = if ($env:KITCHEN_CHANNEL -eq 'stable') { "win-$env:KITCHEN_ARCH" } else { "canary-win-$env:KITCHEN_ARCH" }
           $archives = @(Get-ChildItem -LiteralPath kitchen/artifacts -Filter "$prefix-*.zip" -File)
           if ($archives.Count -ne 1) { throw 'Expected exactly one Kitchen installer ZIP.' }
           $installerRoot = Join-Path $env:RUNNER_TEMP "kitchen-signed-installer-$env:KITCHEN_ARCH"
           Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $installerRoot
-          node package/scripts/verify-windows-code-signing.mjs $installerRoot
-          if ($LASTEXITCODE -ne 0) { throw 'Packaged Kitchen installer signature verification failed.' }
+          if ($env:REQUIRE_WINDOWS_SIGNING -eq '1') {
+            node package/scripts/verify-windows-code-signing.mjs $installerRoot
+            if ($LASTEXITCODE -ne 0) { throw 'Packaged Kitchen installer signature verification failed.' }
+          }
 
       - name: Validate Kitchen artifacts
         run: >-
@@ -914,14 +921,14 @@ jobs:
           rm -rf kitchen/build
 
       - name: Record successful Namespace cache population
-        if: success() && (matrix.platform == 'linux' || env.ELECTROBUN_NAMESPACE_BUILD_CACHE == '1')
+        if: success() && env.ELECTROBUN_NAMESPACE_BUILD_CACHE == '1'
         env:
           ELECTROBUN_CACHE_JOB: build
           ELECTROBUN_CACHE_REF: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', github.event.inputs.tag) || github.ref }}
         run: node package/scripts/namespace-build-cache.mjs record
 
       - name: Upload Namespace cache evidence
-        if: always() && (matrix.platform == 'linux' || (runner.environment == 'self-hosted' && (matrix.os == 'macos-26' || matrix.os == 'windows-2022')))
+        if: always() && runner.environment == 'self-hosted' && matrix.os == 'macos-26'
         uses: actions/upload-artifact@v6
         with:
           name: namespace-cache-${{ matrix.platform_name }}-${{ matrix.arch }}-build
@@ -930,7 +937,7 @@ jobs:
 
   release:
     needs: [managed-services, build, test-vm, ui-core, warren]
-    runs-on: namespace-profile-linux-x64
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
 
@@ -1193,7 +1200,8 @@ jobs:
 
   npm-publish:
     needs: [release]
-    runs-on: namespace-profile-linux-x64
+    if: vars.ELECTROBUN_PUBLISH_NPM == 'true'
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
 
@@ -1289,8 +1297,8 @@ jobs:
             platform: windows-arm64
 
     # Matrix labels describe the target; profiles select its execution host.
-    # Linux, ARM macOS, and x64 Windows use Namespace; Intel macOS and ARM Windows use GitHub.
-    runs-on: ${{ matrix.os == 'ubuntu-24.04' && 'namespace-profile-linux-x64' || matrix.os == 'ubuntu-24.04-arm' && 'namespace-profile-linux-arm' || matrix.os == 'macos-26' && 'namespace-profile-macos-arm' || matrix.os == 'windows-2022' && 'namespace-profile-win-x64' || matrix.os }}
+    # ARM macOS uses Namespace; Linux, Intel macOS, and Windows use GitHub-hosted runners.
+    runs-on: ${{ matrix.os == 'macos-26' && 'namespace-profile-macos-arm' || matrix.os }}
 
     steps:
       - uses: actions/checkout@v6
@@ -1308,7 +1316,7 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
 
       - name: Set up native Windows archive tooling
-        if: matrix.os == 'windows-2022' && runner.os == 'Windows' && runner.environment == 'self-hosted'
+        if: matrix.os == 'windows-2022' && runner.os == 'Windows'
         uses: ./.github/actions/setup-windows-tar
 
       - name: Verify exact published npm acceptance version
@@ -1330,7 +1338,8 @@ jobs:
 
   publish-templates:
     needs: [npm-acceptance]
-    runs-on: namespace-profile-linux-x64
+    if: vars.ELECTROBUN_PUBLISH_TEMPLATES == 'true'
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v6
@@ -1453,8 +1462,8 @@ jobs:
           - os: windows-11-arm
             platform: windows-arm64
     # Matrix labels describe the target; profiles select its execution host.
-    # Linux, ARM macOS, and x64 Windows use Namespace; Intel macOS and ARM Windows use GitHub.
-    runs-on: ${{ matrix.os == 'ubuntu-24.04' && 'namespace-profile-linux-x64' || matrix.os == 'ubuntu-24.04-arm' && 'namespace-profile-linux-arm' || matrix.os == 'macos-26' && 'namespace-profile-macos-arm' || matrix.os == 'windows-2022' && 'namespace-profile-win-x64' || matrix.os }}
+    # ARM macOS uses Namespace; Linux, Intel macOS, and Windows use GitHub-hosted runners.
+    runs-on: ${{ matrix.os == 'macos-26' && 'namespace-profile-macos-arm' || matrix.os }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -1468,7 +1477,7 @@ jobs:
         with:
           node-version: '24.22.1'
       - name: Set up native Windows archive tooling
-        if: matrix.os == 'windows-2022' && runner.os == 'Windows' && runner.environment == 'self-hosted'
+        if: matrix.os == 'windows-2022' && runner.os == 'Windows'
         uses: ./.github/actions/setup-windows-tar
       - name: Verify template acceptance version
         id: release-type

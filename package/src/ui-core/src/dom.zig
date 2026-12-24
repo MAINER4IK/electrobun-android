@@ -53,7 +53,8 @@ pub const Flags = packed struct(u16) {
     /// descendants must be restyled too (a selector-relevant property of this
     /// node changed and some rule observes it from a descendant position)
     force_subtree: bool = true,
-    _pad: u10 = 0,
+    hover_only: bool = false,
+    _pad: u9 = 0,
 };
 
 pub const Attr = struct {
@@ -92,8 +93,10 @@ pub const Node = struct {
     style: ?*anyopaque = null,
     /// layout box; owned by the layout system
     box: ?*anyopaque = null,
-    /// render-side cache (text shaping etc.)
-    render_cache: ?*anyopaque = null,
+    /// One-based hint into the display list. Only valid for a matching node
+    /// in the current layout. Never a pointer into a previous frame.
+    paint_slot: u32 = 0,
+    paint_revision: u64 = 0,
 
     scroll_x: f32 = 0,
     scroll_y: f32 = 0,
@@ -127,7 +130,7 @@ pub const Candidates = struct {
         if (key == atom_mod.none) c.universal = true else c.keys.set(key % 1024);
     }
 
-    fn matches(c: *const Candidates, n: *const Node) bool {
+    pub fn matches(c: *const Candidates, n: *const Node) bool {
         if (c.universal or c.keys.isSet(n.tag % 1024) or c.keys.isSet(n.id_attr % 1024)) return true;
         for (n.classes.items) |key| if (c.keys.isSet(key % 1024)) return true;
         for (n.attrs.items) |attr| if (c.keys.isSet(attr.name % 1024)) return true;
@@ -141,6 +144,13 @@ pub const Sensitivity = struct {
     style_key: Atom = atom_mod.none,
     reads_inline_style: bool = true,
     has_hosts: Candidates = .{ .universal = true },
+    /// Hover without other mutations cannot change structural selectors or
+    /// :has() rules that depend only on attributes, classes or other states.
+    hover_has_hosts: Candidates = .{ .universal = true },
+    hover: Candidates = .{ .universal = true },
+    hover_ancestors: Candidates = .{ .universal = true },
+    hover_subjects: Candidates = .{ .universal = true },
+    hover_siblings: Candidates = .{ .universal = true },
     active: Candidates = .{ .universal = true },
     focus_within: Candidates = .{ .universal = true },
     /// state bits that appear in non-subject compounds (e.g. `.group:hover .x`)
@@ -168,10 +178,16 @@ pub const Document = struct {
     sheets_dirty: bool = true,
     /// incremented whenever anything that affects rendering changes
     version: u64 = 1,
+    /// Changes to the DOM inputs of accessibility snapshots. Paint-only state
+    /// changes (e.g. :hover) may change geometry without changing any names.
+    semantic_revision: u64 = 1,
     /// a structural/attribute change happened somewhere that sibling or :has
     /// selectors may depend on
     needs_full_restyle: bool = true,
     needs_paint: bool = true,
+    layout_epoch: u64 = 0,
+    has_paint_slots: bool = false,
+    paint_revision: u64 = 0,
 
     focused: NodeId = null_id,
     hovered: NodeId = null_id,
@@ -451,6 +467,7 @@ pub const Document = struct {
     pub fn setText(doc: *Document, id: NodeId, content: []const u8) Allocator.Error!void {
         const n = doc.node(id);
         if (std.mem.eql(u8, n.text.items, content)) return;
+        doc.semantic_revision +%= 1;
         n.text.clearRetainingCapacity();
         try n.text.appendSlice(doc.gpa, content);
         n.flags.text_dirty = true;
@@ -502,6 +519,9 @@ pub const Document = struct {
     fn attributeChanged(doc: *Document, id: NodeId, name: Atom) Allocator.Error!void {
         const n = doc.node(id);
         const w = &doc.atoms;
+        // Style and class can affect layout and visibility, checked separately
+        // at snapshot time. Neither supplies accessible text or control state.
+        if (name != w.class and name != w.style) doc.semantic_revision +%= 1;
         if (name == w.class) {
             n.classes.clearRetainingCapacity();
             if (n.getAttr(w.class)) |v| {
@@ -520,16 +540,37 @@ pub const Document = struct {
         doc.markStyleDirty(id);
         if (doc.sensitivity.ancestor_attrs) n.flags.force_subtree = true;
         if (name != w.style or doc.sensitivity.reads_inline_style) doc.selectorContextChanged(id);
-        doc.markLayoutDirty(id);
-        n.flags.text_dirty = true;
+        // Classes and inline declarations affect geometry through computed
+        // style. Let the style pass dirty layout only when metrics change.
+        // Editable controls consult layout_dirty before the pass and other
+        // attributes (e.g. width on images) can affect intrinsic sizing.
+        if ((name != w.class and name != w.style) or n.tag == w.input or n.tag == w.textarea) {
+            doc.markLayoutDirty(id);
+            n.flags.text_dirty = true;
+        }
         doc.notify(.attribute, id);
+    }
+
+    fn freeInlineArena(gpa: Allocator, ptr: *anyopaque) void {
+        const ar: *std.heap.ArenaAllocator = @ptrCast(@alignCast(ptr));
+        ar.deinit();
+        gpa.destroy(ar);
     }
 
     fn setInlineStyleText(doc: *Document, id: NodeId, text: []const u8) Allocator.Error!void {
         const n = doc.node(id);
         n.inline_decls.clearRetainingCapacity();
         if (n.inline_arena) |ar| {
-            _ = ar.reset(.retain_capacity);
+            // Computed styles can borrow font names and grid tracks from
+            // this arena. Keep those values valid for the old/new comparison
+            // and inherited styles. Scalar declarations allocate nothing.
+            if (n.style != null and ar.queryCapacity() != 0) {
+                try doc.reserveRetired(1);
+                const old = try doc.gpa.create(std.heap.ArenaAllocator);
+                old.* = ar.*;
+                doc.retire(old, freeInlineArena);
+                ar.* = std.heap.ArenaAllocator.init(doc.gpa);
+            } else _ = ar.reset(.retain_capacity);
         } else {
             const ar = try doc.gpa.create(std.heap.ArenaAllocator);
             ar.* = std.heap.ArenaAllocator.init(doc.gpa);
@@ -579,10 +620,22 @@ pub const Document = struct {
         const within: u16 = @bitCast(State{ .focus_within = true });
         if (changed & active != 0 and !doc.sensitivity.active.matches(n)) changed &= ~active;
         if (changed & within != 0 and !doc.sensitivity.focus_within.matches(n)) changed &= ~within;
-        if (changed != 0) {
+        const hover: u16 = @bitCast(State{ .hover = true });
+        if ((old ^ new) == hover and !doc.sensitivity.hover.matches(n)) {
+            // No selector can read this hover bit. Replacing the element's
+            // style arena would also rebuild every child inheriting slices
+            // from it. Keep native scrollbar paint and state observers live.
+            doc.version += 1;
+            doc.needs_paint = true;
+        } else if (changed != 0) {
+            const hover_only = (old ^ new) == hover and (!n.flags.style_dirty or n.flags.hover_only);
             doc.markStyleDirty(id);
-            if (changed & doc.sensitivity.ancestor_states != 0) n.flags.force_subtree = true;
-            doc.selectorContextChanged(id);
+            n.flags.hover_only = hover_only;
+            if (!hover_only and changed & doc.sensitivity.ancestor_states != 0) n.flags.force_subtree = true;
+            if ((old ^ new) == hover) {
+                if (doc.sensitivity.hover_siblings.matches(n)) doc.markFollowingSiblings(id);
+                doc.markHasAncestorsMatching(id, &doc.sensitivity.hover_has_hosts);
+            } else doc.selectorContextChanged(id);
         } else {
             doc.version += 1;
             doc.needs_paint = true;
@@ -610,11 +663,15 @@ pub const Document = struct {
     }
 
     fn markHasAncestors(doc: *Document, id: NodeId) void {
+        doc.markHasAncestorsMatching(id, &doc.sensitivity.has_hosts);
+    }
+
+    fn markHasAncestorsMatching(doc: *Document, id: NodeId, hosts: *const Candidates) void {
         if (!doc.sensitivity.has) return;
         var p = doc.node(id).parent;
         while (p != null_id) : (p = doc.node(p).parent) {
             const pn = doc.node(p);
-            if (!doc.sensitivity.has_hosts.matches(pn)) continue;
+            if (!hosts.matches(pn)) continue;
             doc.markStyleDirty(p);
             pn.flags.force_subtree = true;
             doc.markFollowingSiblings(p);
@@ -625,9 +682,24 @@ pub const Document = struct {
     // Dirty bits
     // -----------------------------------------------------------------------
 
+    /// A paint-only style change can invalidate a retained ancestor even
+    /// when no layout work is scheduled (including inherited text color).
+    pub fn invalidatePaint(doc: *Document, id: NodeId) void {
+        if (!doc.has_paint_slots) return;
+        var current = id;
+        while (current != null_id) {
+            const n = doc.node(current);
+            // Coalesce sibling changes along their shared ancestor path.
+            if (n.paint_revision == doc.paint_revision) break;
+            n.paint_revision = doc.paint_revision;
+            current = n.parent;
+        }
+    }
+
     pub fn markStyleDirty(doc: *Document, id: NodeId) void {
         const n = doc.node(id);
         n.flags.style_dirty = true;
+        n.flags.hover_only = false;
         var p = n.parent;
         while (p != null_id) {
             const pn = doc.node(p);
@@ -664,6 +736,7 @@ pub const Document = struct {
     }
 
     fn notify(doc: *Document, kind: MutationKind, id: NodeId) void {
+        if (kind == .child_list) doc.semantic_revision +%= 1;
         if (doc.observer) |o| o(doc, kind, id, doc.observer_ctx);
     }
 
@@ -815,6 +888,23 @@ pub const WellKnown = struct {
     dir: Atom,
     role: Atom,
     aria_label: Atom,
+    @"aria-checked": Atom,
+    @"aria-describedby": Atom,
+    @"aria-description": Atom,
+    @"aria-disabled": Atom,
+    @"aria-expanded": Atom,
+    @"aria-hidden": Atom,
+    @"aria-labelledby": Atom,
+    @"aria-level": Atom,
+    @"aria-pressed": Atom,
+    @"aria-readonly": Atom,
+    @"aria-required": Atom,
+    @"aria-selected": Atom,
+    @"aria-valuemax": Atom,
+    @"aria-valuemin": Atom,
+    @"aria-valuenow": Atom,
+    @"aria-valuetext": Atom,
+    @"data-private": Atom,
     title: Atom,
     alt: Atom,
     for_: Atom,

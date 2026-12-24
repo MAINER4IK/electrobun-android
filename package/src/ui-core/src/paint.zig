@@ -57,7 +57,7 @@ pub const Cmd = union(enum) {
     image: struct { rect: Rect, radii: Corners, image: u32, src: Rect, opacity: f32 = 1, pixelated: bool = false, version: u32 = 0 },
     /// a native surface (webview, wgpu view) occupies this rect
     surface: struct { rect: Rect, node: NodeId },
-    push_clip: struct { rect: Rect, radii: Corners },
+    push_clip: ClipEntry,
     pop_clip,
     push_layer: struct { opacity: f32, bounds: Rect, filters: []const style_mod.Filter = &.{}, backdrop: []const style_mod.Filter = &.{}, radii: Corners = .{} },
     pop_layer,
@@ -81,8 +81,25 @@ pub const HitRegion = struct {
     inv: geom.Transform,
 };
 
+// A command index, not a pointer: the display list grows while painting
+// and negative stacking contexts can rotate an already painted range.
+const AnimationSlot = struct {
+    node: NodeId,
+    prop: props.PropId,
+    index: usize,
+    area: Rect,
+};
+
 pub const DisplayList = struct {
+    // Bound both host-side mapping and per-frame matching cost. Dense
+    // animations continue through the ordinary painter.
+    pub const max_animation_slots = 64;
+    animation_slots: std.ArrayList(AnimationSlot) = .empty,
+    animation_overflow: bool = false,
+    gradient_only: bool = false,
+    generation: u64 = 0,
     arena: std.heap.ArenaAllocator,
+    retained: Retained = .{},
     cmds: std.ArrayList(Cmd) = .empty,
     /// hit-test regions in paint order (last = topmost)
     hits: std.ArrayList(HitRegion) = .empty,
@@ -99,11 +116,16 @@ pub const DisplayList = struct {
         return .{ .arena = std.heap.ArenaAllocator.init(gpa) };
     }
     pub fn deinit(dl: *DisplayList) void {
+        dl.arena.child_allocator.free(dl.retained.buffer);
         dl.arena.deinit();
     }
     pub fn reset(dl: *DisplayList) void {
         _ = dl.arena.reset(.retain_capacity);
         dl.cmds = .empty;
+        dl.animation_slots = .empty;
+        dl.animation_overflow = false;
+        dl.gradient_only = false;
+        dl.generation +%= 1;
         dl.hits = .empty;
         dl.surfaces = .empty;
         dl.drag_regions = .empty;
@@ -114,6 +136,69 @@ pub const DisplayList = struct {
     }
     pub fn push(dl: *DisplayList, c: Cmd) !void {
         try dl.cmds.append(dl.a(), c);
+    }
+
+    fn rememberAnimation(dl: *DisplayList, node: NodeId, prop: props.PropId, area: Rect, index: usize) void {
+        if (dl.animation_overflow) return;
+        if (dl.animation_slots.items.len >= max_animation_slots) {
+            dl.animation_overflow = true;
+            return;
+        }
+        dl.animation_slots.append(dl.a(), .{ .node = node, .prop = prop, .index = index, .area = area }) catch {
+            dl.animation_overflow = true;
+        };
+    }
+
+    /// Only called for an otherwise unchanged scene. Return null to repaint
+    /// normally if even one property would change stacking or hit geometry.
+    pub fn composite(dl: *DisplayList, animator: *const @import("anim.zig").Animator) ?bool {
+        dl.gradient_only = false;
+        if (dl.animation_overflow or dl.animation_slots.items.len == 0 or
+            animator.running.items.len != 0 or animator.keyframes.items.len == 0 or animator.keyframes.items.len > max_animation_slots) return null;
+        var changed = false;
+        var gradients = true;
+        for (animator.keyframes.items) |k| {
+            const node = animator.doc.get(k.node) orelse return null;
+            const ns = style_mod.get(node) orelse return null;
+            if (ns.child_reads_local) return null;
+            const st = &ns.s;
+            for (k.props_used) |prop| {
+                var found = false;
+                for (dl.animation_slots.items) |slot| {
+                    if (slot.node != k.node or slot.prop != prop) continue;
+                    found = true;
+                    const cmd = &dl.cmds.items[slot.index];
+                    switch (prop) {
+                        .background_position => {
+                            // Mixed raster/gradient backgrounds also move
+                            // image quads and may need their own clips.
+                            for (st.background_image) |bg| if (bg != .gradient) return null;
+                            const rect = gradientRect(st, slot.area);
+                            if (!cmd.gradient.rect.eql(rect)) changed = true;
+                            cmd.gradient.rect = rect;
+                        },
+                        .opacity => {
+                            gradients = false;
+                            if (st.opacity <= 0.001 or st.opacity >= 1) return null;
+                            if (cmd.push_layer.opacity != st.opacity) changed = true;
+                            cmd.push_layer.opacity = st.opacity;
+                        },
+                        .transform => {
+                            gradients = false;
+                            const t = computeTransform(st, slot.area);
+                            if (!st.hasTransform() or t.isIdentity()) return null;
+                            if (!std.meta.eql(cmd.push_transform, t)) changed = true;
+                            cmd.push_transform = t;
+                        },
+                        else => return null,
+                    }
+                }
+                if (!found) return null;
+            }
+        }
+        dl.gradient_only = gradients;
+        if (changed and !gradients) dl.generation +%= 1;
+        return changed;
     }
 
     /// Topmost node under a window-space point.
@@ -218,6 +303,28 @@ pub const TextState = struct {
 };
 
 const ClipEntry = struct { rect: Rect, radii: Corners };
+const unbounded = Rect{ .x = -1e9, .y = -1e9, .w = 2e9, .h = 2e9 };
+
+/// Immutable for this frame. Sibling stacking contexts retain one pointer
+/// rather than copying their entire clip stack on deferral and again on use.
+/// Keep exact hit bounds separate from the one-device-pixel ink margin.
+const ClipPath = struct {
+    parent: ?*const ClipPath,
+    depth: usize,
+    entry: ClipEntry,
+    hit: Rect,
+    ink: Rect,
+
+    fn replay(path: *const ClipPath, dl: *DisplayList) !void {
+        // Renderers still need every original rounded clip in parent-first
+        // order. Walk backwards into the reserved slice without recursion.
+        const cmds = try dl.cmds.addManyAsSlice(dl.a(), path.depth);
+        var current: ?*const ClipPath = path;
+        while (current) |clip| : (current = clip.parent) {
+            cmds[clip.depth - 1] = .{ .push_clip = clip.entry };
+        }
+    }
+};
 
 /// A boundary between complete paint sequences. Keep hit testing and native
 /// surfaces in the same order as the commands that draw them.
@@ -237,12 +344,141 @@ const PaintMark = struct {
     }
 
     fn insertBefore(flow: PaintMark, dl: *DisplayList, negative: PaintMark) void {
+        const end = dl.cmds.items.len;
+        for (dl.animation_slots.items) |*slot| {
+            if (slot.index >= negative.cmds) {
+                slot.index -= negative.cmds - flow.cmds;
+            } else if (slot.index >= flow.cmds) {
+                slot.index += end - negative.cmds;
+            }
+        }
         inline for (comptime std.meta.fieldNames(PaintMark)) |name| {
             const start = @field(flow, name);
             const mid = @field(negative, name);
             const items = @field(dl, name).items;
             if (mid > start and mid < items.len) std.mem.rotate(@TypeOf(items[0]), items[start..], mid - start);
         }
+    }
+};
+
+/// Cache non-overlapping, self-contained normal-flow runs. The first paint
+/// after layout never records. Subsequent paint-only frames can reuse labels,
+/// rows and whole static groups. The single allocation includes all glyphs,
+/// commands, hit regions and metadata, and is bounded per display list.
+const Retained = struct {
+    const Entry = struct {
+        node: NodeId,
+        x: f32,
+        y: f32,
+        clip: Rect,
+        ink: Rect,
+        revision: u64,
+        scroll_x: f32,
+        scroll_y: f32,
+        cmds: []const Cmd,
+        hits: []const HitRegion,
+    };
+    const limit = 256 * 1024;
+    buffer: []u8 = &.{},
+    storage: std.heap.FixedBufferAllocator = undefined,
+    entries: []Entry = &.{},
+    count: usize = 0,
+    epoch: ?u64 = null,
+    owner: ?*Document = null,
+    scale: f32 = 0,
+    recording: bool = false,
+    reused: usize = 0,
+    cold_frames: u8 = 0,
+    empty_sample: bool = false,
+
+    fn begin(r: *Retained, p: *Painter) void {
+        // Scroll offsets or style edits can invalidate most of a sample.
+        // Rebuild only after sustained misses, never twice in one frame.
+        if (r.count != 0 and r.reused * 2 < r.count) {
+            r.cold_frames += 1;
+            if (r.cold_frames == 16) r.count = 0;
+        } else r.cold_frames = 0;
+        p.doc.paint_revision +%= 1;
+        if (r.recording and r.count == 0) r.empty_sample = true;
+        r.reused = 0;
+        r.recording = false;
+        if (r.epoch != p.doc.layout_epoch or r.owner != p.doc or r.scale != p.scale) {
+            r.count = 0;
+            r.empty_sample = false;
+            r.epoch = p.doc.layout_epoch;
+            r.owner = p.doc;
+            r.scale = p.scale;
+            return;
+        }
+        if (r.count != 0 or r.empty_sample or p.dl.hits.items.len < 16) return;
+        const gpa = p.dl.arena.child_allocator;
+        const size = @min(limit, p.dl.hits.items.len *| 256);
+        if (size > r.buffer.len) {
+            const next = gpa.alloc(u8, size) catch return;
+            gpa.free(r.buffer);
+            r.buffer = next;
+        }
+        r.cold_frames = 0;
+        r.storage = .init(r.buffer);
+        r.entries = r.storage.allocator().alloc(Entry, r.buffer.len / 512) catch return;
+        r.recording = true;
+    }
+
+    fn replay(r: *Retained, p: *Painter, n: *const dom.Node, x: f32, y: f32) !bool {
+        const slot = n.paint_slot;
+        if (slot == 0 or slot > r.count) return false;
+        const entry = &r.entries[slot - 1];
+        if (entry.node != n.id or entry.revision != n.paint_revision or
+            entry.x != x or entry.y != y or entry.scroll_x != n.scroll_x or entry.scroll_y != n.scroll_y or
+            !entry.clip.eql(p.currentClip()) or !entry.ink.eql(p.currentInk())) return false;
+        try p.dl.cmds.appendSlice(p.a(), entry.cmds);
+        try p.dl.hits.appendSlice(p.a(), entry.hits);
+        r.reused += 1;
+        return true;
+    }
+
+    fn capture(r: *Retained, p: *Painter, mark: PaintMark, n: *dom.Node, x: f32, y: f32) void {
+        const dl = p.dl;
+        if (mark.drag_regions != dl.drag_regions.items.len or mark.no_drag_regions != dl.no_drag_regions.items.len or
+            mark.surfaces != dl.surfaces.items.len) return;
+        const cmds = dl.cmds.items[mark.cmds..];
+        const hits = dl.hits.items[mark.hits..];
+        if (cmds.len == 0 or (cmds.len < 3 and hits.len < 4)) return;
+        // Keep only value commands and make glyphs independent of both
+        // the frame arena and the style/shape data retired by Ui.update.
+        for (cmds) |c| switch (c) {
+            .glyphs, .rect, .border, .shadow, .push_clip, .pop_clip => {},
+            else => return,
+        };
+        const a = r.storage.allocator();
+        const start = r.storage.end_index;
+        const copy = a.dupe(Cmd, cmds) catch return;
+        for (copy) |*cmd| if (cmd.* == .glyphs) {
+            cmd.glyphs.glyphs = a.dupe(GlyphInstance, cmd.glyphs.glyphs) catch {
+                r.storage.end_index = start;
+                return;
+            };
+        };
+        const targets = a.dupe(HitRegion, hits) catch {
+            r.storage.end_index = start;
+            return;
+        };
+        r.entries[r.count] = .{
+            .node = n.id,
+            .revision = n.paint_revision,
+            .x = x,
+            .y = y,
+            .clip = p.currentClip(),
+            .ink = p.currentInk(),
+            .scroll_x = n.scroll_x,
+            .scroll_y = n.scroll_y,
+            .cmds = copy,
+            .hits = targets,
+        };
+        r.count += 1;
+        n.paint_slot = @intCast(r.count);
+        p.doc.has_paint_slots = true;
+        if (r.count == r.entries.len) r.recording = false;
     }
 };
 
@@ -253,7 +489,7 @@ const Deferred = struct {
     /// absolute position of the element's parent box origin
     px: f32,
     py: f32,
-    clips: []const ClipEntry,
+    clip_path: ?*const ClipPath,
     transforms: []const geom.Transform,
 };
 
@@ -262,16 +498,19 @@ pub const Painter = struct {
     L: *layout.Layout,
     dl: *DisplayList,
     hooks: Hooks = .{},
-    clips: std.ArrayList(ClipEntry) = .empty,
+    clip_path: ?*const ClipPath = null,
     transforms: std.ArrayList(geom.Transform) = .empty,
     order: u32 = 0,
     inside_layer: bool = false,
     scale: f32 = 1,
     /// no html/body background leaves the canvas transparent, not white
     transparent_canvas: bool = false,
+    /// Increment whenever a subtree depends on external paint state.
+    dynamic: usize = 0,
 
     pub fn paint(p: *Painter) !void {
         const doc = p.doc;
+        p.dl.retained.begin(p);
         p.dl.reset();
         p.dl.width = p.L.viewport_w;
         p.dl.height = p.L.viewport_h;
@@ -299,29 +538,51 @@ pub const Painter = struct {
     }
 
     fn currentInverse(p: *const Painter) geom.Transform {
+        if (p.transforms.items.len == 0) return geom.Transform.identity;
         return p.currentTransform().invert() orelse geom.Transform.identity;
     }
 
-    fn currentClip(p: *Painter) Rect {
-        var r = Rect{ .x = -1e9, .y = -1e9, .w = 2e9, .h = 2e9 };
-        for (p.clips.items) |c| r = r.intersect(c.rect);
-        return r;
+    fn currentClip(p: *const Painter) Rect {
+        return if (p.clip_path) |path| path.hit else unbounded;
+    }
+
+    fn currentInk(p: *const Painter) Rect {
+        return if (p.clip_path) |path| path.ink else unbounded;
+    }
+
+    fn pushClip(p: *Painter, entry: ClipEntry) !void {
+        const pad = 1 / p.scale;
+        const viewport = Rect{ .w = p.dl.width, .h = p.dl.height };
+        const ink = if (p.clip_path) |path| path.ink else viewport.outset(pad);
+        const path = try p.a().create(ClipPath);
+        path.* = .{
+            .parent = p.clip_path,
+            .depth = if (p.clip_path) |parent| parent.depth + 1 else 1,
+            .entry = entry,
+            .hit = p.currentClip().intersect(entry.rect),
+            .ink = ink.intersect(entry.rect.outset(pad)),
+        };
+        try p.dl.push(.{ .push_clip = entry });
+        p.clip_path = path;
+    }
+
+    fn popClip(p: *Painter) !void {
+        // A clipped-out label may still contribute hits or deferred boxes
+        // without producing ink. Those already retain their own clip data.
+        if (p.dl.cmds.getLast() == .push_clip) {
+            _ = p.dl.cmds.pop();
+        } else try p.dl.push(.pop_clip);
+        p.clip_path = p.clip_path.?.parent;
     }
 
     // Only reject ink constrained by explicit clipping, never infer text
     // bounds from a line box. Glyphs, shadows and decorations may overhang.
     // Layers may sample outside the clip and transforms change clip spaces.
     fn clippedOut(p: *const Painter, bounds: ?Rect) bool {
-        if (p.inside_layer or p.transforms.items.len != 0 or p.clips.items.len == 0) return false;
-        const pad = 1 / p.scale;
-        const viewport = Rect{ .w = p.dl.width, .h = p.dl.height };
-        var area = viewport.outset(pad);
-        if (bounds) |r| area = area.intersect(r.outset(pad));
-        for (p.clips.items) |clip| {
-            area = area.intersect(clip.rect.outset(pad));
-            if (area.isEmpty()) return true;
-        }
-        return false;
+        const path = p.clip_path orelse return false;
+        if (p.inside_layer or p.transforms.items.len != 0) return false;
+        if (bounds) |r| return path.ink.intersect(r.outset(1 / p.scale)).isEmpty();
+        return path.ink.isEmpty();
     }
 
     fn addHit(p: *Painter, node: NodeId, st: *const Style, r: Rect, radii: Corners, text: bool) !void {
@@ -352,6 +613,8 @@ pub const Painter = struct {
         const y = py + box.y + box.rel_y;
         const bb = Rect{ .x = x, .y = y, .w = box.w, .h = box.h };
 
+        const animate = it.pseudo == .none and st.animations.len != 0;
+        const mark = if (animate) PaintMark.capture(p.dl) else undefined;
         // transform
         var pushed_transform = false;
         if (st.hasTransform()) {
@@ -396,12 +659,25 @@ pub const Painter = struct {
         var i: usize = 0;
         if (deferred.items.len > 0 and deferred.items[0].z < 0) {
             const negative = PaintMark.capture(p.dl);
-            while (i < deferred.items.len and deferred.items[i].z < 0) : (i += 1) {
-                try p.paintDeferred(deferred.items[i]);
-            }
+            while (i < deferred.items.len and deferred.items[i].z < 0) i += 1;
+            try p.paintDeferred(deferred.items[0..i]);
             flow.insertBefore(p.dl, negative);
         }
-        for (deferred.items[i..]) |d| try p.paintDeferred(d);
+        try p.paintDeferred(deferred.items[i..]);
+
+        if (animate and pushed_layer and st.filter.len == 0 and st.backdrop_filter.len == 0)
+            p.dl.rememberAnimation(it.node, .opacity, bb, layer_cmd);
+        // Only move a decorative leaf when nothing else depends on its
+        // transform: no nested layer bounds, input, semantics or child view.
+        if (animate and pushed_transform and !enclosing_layer and !is_root and
+            p.doc.node(it.node).first_child == null_id and st.pointer_events == .none and
+            !layout.isReplaced(p.doc, it.node) and
+            std.mem.eql(u8, p.doc.getAttribute(it.node, "aria-hidden") orelse "", "true") and
+            deferred.items.len == 0 and p.dl.hits.items.len == mark.hits and
+            p.dl.surfaces.items.len == mark.surfaces and p.dl.drag_regions.items.len == mark.drag_regions and
+            p.dl.no_drag_regions.items.len == mark.no_drag_regions and !st.clipsContent() and
+            st.filter.len == 0 and st.backdrop_filter.len == 0)
+            p.dl.rememberAnimation(it.node, .transform, bb, mark.cmds);
 
         if (pushed_layer) {
             // the layer must cover everything painted into it: shadows and
@@ -467,38 +743,59 @@ pub const Painter = struct {
         return acc;
     }
 
-    fn paintDeferred(p: *Painter, d: Deferred) !void {
-        // re-establish the clip/transform context captured at deferral
-        const saved_clips = p.clips;
+    fn paintDeferred(p: *Painter, items: []const Deferred) !void {
+        // Positioned siblings in a scroll container typically have the same
+        // clip path. Keep the original stacking order and replay that path
+        // only once per consecutive run. A transform starts its own run.
+        var i: usize = 0;
+        while (i < items.len) {
+            const first = i;
+            i += 1;
+            if (items[first].transforms.len == 0) {
+                while (i < items.len and items[i].clip_path == items[first].clip_path and items[i].transforms.len == 0) i += 1;
+            }
+            try p.paintDeferredRun(items[first..i]);
+        }
+    }
+
+    fn paintDeferredRun(p: *Painter, items: []const Deferred) !void {
+        const d = items[0];
+        const saved_path = p.clip_path;
         const saved_tf = p.transforms;
-        p.clips = .empty;
+        p.clip_path = d.clip_path;
         p.transforms = .empty;
         for (d.transforms) |t| {
             try p.dl.push(.{ .push_transform = t });
             try p.transforms.append(p.a(), t);
         }
-        for (d.clips) |c| {
-            try p.dl.push(.{ .push_clip = .{ .rect = c.rect, .radii = c.radii } });
-            try p.clips.append(p.a(), c);
+        if (d.clip_path) |path| try path.replay(p.dl);
+        const start = p.dl.cmds.items.len;
+        for (items) |item| try p.paintStackingContext(item.it, item.px, item.py, false);
+        if (d.clip_path) |path| {
+            if (p.dl.cmds.items.len == start) {
+                p.dl.cmds.shrinkRetainingCapacity(start - path.depth);
+            } else {
+                const pops = try p.dl.cmds.addManyAsSlice(p.a(), path.depth);
+                @memset(pops, .pop_clip);
+            }
         }
-        try p.paintStackingContext(d.it, d.px, d.py, false);
-        for (d.clips) |_| try p.dl.push(.pop_clip);
         for (d.transforms) |_| try p.dl.push(.pop_transform);
-        p.clips = saved_clips;
+        p.clip_path = saved_path;
         p.transforms = saved_tf;
     }
 
     fn defer_(p: *Painter, list: *std.ArrayList(Deferred), it: Item, st: *const Style, px: f32, py: f32) !void {
+        p.dynamic += 1;
         p.order += 1;
-        // fixed elements escape scroll clips of ancestors (but keep transforms)
-        const clips: []const ClipEntry = if (st.position == .fixed) &.{} else try p.a().dupe(ClipEntry, p.clips.items);
+        const origin = if (st.position == .fixed) p.L.fixedParentOrigin(it) else [2]f32{ px, py };
         try list.append(p.a(), .{
             .it = it,
             .z = st.z_index orelse 0,
             .order = p.order,
-            .px = px,
-            .py = py,
-            .clips = clips,
+            .px = origin[0],
+            .py = origin[1],
+            // Fixed descendants escape scroll clips, but keep transforms.
+            .clip_path = if (st.position == .fixed) null else p.clip_path,
             .transforms = try p.a().dupe(geom.Transform, p.transforms.items),
         });
     }
@@ -510,6 +807,14 @@ pub const Painter = struct {
         const bb = Rect{ .x = x, .y = y, .w = box.w, .h = box.h };
         const visible = st.visibility == .visible;
         const radii = radiiOf(st, bb);
+        // Replaced content consults external hooks. Clip containers have
+        // independent scroll positions. Image URLs can become ready without
+        // a style or layout change. Propagate the boundary to all ancestors.
+        const replaced = it.pseudo == .none and layout.isReplaced(doc, it.node);
+        if (p.dl.retained.recording) {
+            if (replaced or st.background_image.len != 0) p.dynamic += 1;
+            if (st.clipsContent()) p.dynamic += 1;
+        }
         const is_root = it.pseudo == .none and it.node == doc.documentElement();
         const is_body = it.pseudo == .none and doc.node(it.node).tag == doc.atoms.body and doc.node(it.node).parent == doc.documentElement();
 
@@ -524,7 +829,7 @@ pub const Painter = struct {
         if (flow) |mark| mark.* = PaintMark.capture(p.dl);
 
         // replaced content
-        if (it.pseudo == .none and layout.isReplaced(doc, it.node)) {
+        if (replaced) {
             if (visible) try p.paintReplaced(it, st, box, bb);
             if (visible and doc.node(it.node).tag == doc.atoms.textarea) {
                 const pad = bb.inset(box.border);
@@ -541,32 +846,44 @@ pub const Painter = struct {
 
         // clip for overflow
         const clip = st.clipsContent();
-        var pushed_clip = false;
         if (clip) {
             const pad = Rect{ .x = x + box.border.left, .y = y + box.border.top, .w = @max(0, box.w - box.border.horizontal()), .h = @max(0, box.h - box.border.vertical()) };
             const inner_r = radii.shrink(@max(box.border.left, box.border.top));
-            try p.dl.push(.{ .push_clip = .{ .rect = pad, .radii = inner_r } });
-            try p.clips.append(p.a(), .{ .rect = pad, .radii = inner_r });
-            pushed_clip = true;
+            try p.pushClip(.{ .rect = pad, .radii = inner_r });
         }
         const sx: f32 = if (clip) p.doc.node(it.node).scroll_x else 0;
         const sy: f32 = if (clip) p.doc.node(it.node).scroll_y else 0;
         const cx = x - sx;
         const cy = y - sy;
 
-        // inline content
-        if (visible or true) {
-            const pb = box.padding.add(box.border);
-            if (box.inline_layout) |il| try p.paintInline(il, cx + pb.left, cy + pb.top, deferred, cx, cy, &.{}, null);
+        // With a sole inline run, layout already put all children in its
+        // fragments (including atomic boxes). An out-of-flow child creates
+        // a separate block run, so mixed content still takes the full path.
+        const pb = box.padding.add(box.border);
+        if (box.inline_layout) |il| {
+            try p.paintInline(il, cx + pb.left, cy + pb.top, deferred, cx, cy, &.{}, null);
+        } else {
             for (box.anon.items) |an| try p.paintInline(an.il, cx + pb.left, cy + an.y, deferred, cx, cy, &.{}, null);
+            try p.paintBlockChildren(it, st, cx, cy, deferred);
         }
 
-        // block-level children (tree order); positioned ones are deferred
-        var kids: std.ArrayList(Item) = .empty;
-        try p.L.children(it, &kids, p.a());
-        for (kids.items) |k| {
+        if (clip) {
+            try p.popClip();
+            // scrollbars for scroll containers
+            if (visible) try p.paintScrollbars(it, st, box, bb, 0);
+        }
+        if (visible) try p.paintOutline(st, bb, radii);
+    }
+
+    fn paintBlockChildren(p: *Painter, it: Item, st: *const Style, cx: f32, cy: f32, deferred: *std.ArrayList(Deferred)) Allocator.Error!void {
+        const doc = p.doc;
+        var kids = p.L.childIterator(it);
+        while (kids.next()) |k| {
             if (doc.node(k.node).kind == .text and k.pseudo == .none) {
-                // anonymous text blocks in flex/grid containers
+                // Only flex/grid use anonymous text boxes. After switching
+                // to block flow a cached box can still hold the old label,
+                // now painted by the inline run above.
+                if (!st.isFlexContainer() and !st.isGridContainer()) continue;
                 const kb = p.L.getBox(k) orelse continue;
                 if (!kb.placed) continue;
                 if (kb.inline_layout) |il| try p.paintInline(il, cx + kb.x, cy + kb.y, deferred, cx, cy, &.{}, null);
@@ -582,20 +899,29 @@ pub const Painter = struct {
             }
             const kx = cx + kb.x + kb.rel_x;
             const ky = cy + kb.y + kb.rel_y;
+            const cache = &p.dl.retained;
+            const node = doc.node(k.node);
+            if ((cache.recording or cache.count != 0) and k.pseudo == .none and node.first_child != null_id and
+                !p.inside_layer and p.transforms.items.len == 0 and !p.clippedOut(null))
+            {
+                if (!cache.recording and try cache.replay(p, node, kx, ky)) continue;
+                if (cache.recording) {
+                    const mark = PaintMark.capture(p.dl);
+                    // The root's own scroll offset is part of the key.
+                    // A descendant's independent scroll blocks capture.
+                    const before = p.dynamic + @as(usize, @intFromBool(kst.clipsContent()));
+                    const count = cache.count;
+                    try p.paintElement(k, kst, kb, kx, ky, deferred, null);
+                    // A descendant capture already owns part of this range.
+                    if (p.dynamic == before and count == cache.count and cache.recording) cache.capture(p, mark, node, kx, ky);
+                    continue;
+                }
+            }
             try p.paintElement(k, kst, kb, kx, ky, deferred, null);
         }
-
-        if (pushed_clip) {
-            try p.dl.push(.pop_clip);
-            _ = p.clips.pop();
-            // scrollbars for scroll containers
-            if (visible) try p.paintScrollbars(it, st, box, bb, 0);
-        }
-        if (visible) try p.paintOutline(st, bb, radii);
     }
 
     fn paintBoxDecorations(p: *Painter, it: Item, st: *const Style, box: *Box, bb: Rect, radii: Corners, skip_bg: bool) !void {
-        _ = it;
         // outer shadows (painted before the background, clipped outside)
         var i = st.box_shadow.len;
         while (i > 0) {
@@ -619,7 +945,12 @@ pub const Painter = struct {
             while (k > 0) {
                 k -= 1;
                 switch (st.background_image[k]) {
-                    .gradient => |g| try p.dl.push(.{ .gradient = .{ .rect = gradientRect(st, bgPositioningArea(st, bb, box)), .radii = clip_radii, .clip = clip_rect, .gradient = g } }),
+                    .gradient => |g| {
+                        const area = bgPositioningArea(st, bb, box);
+                        if (it.pseudo == .none and st.animations.len != 0)
+                            p.dl.rememberAnimation(it.node, .background_position, area, p.dl.cmds.items.len);
+                        try p.dl.push(.{ .gradient = .{ .rect = gradientRect(st, area), .radii = clip_radii, .clip = clip_rect, .gradient = g } });
+                    },
                     .url => |u| if (p.hooks.image_for) |f| if (f(p.hooks.ctx, u)) |img| {
                         const area = bgPositioningArea(st, bb, box);
                         const dst = bgImageRect(st, area, img.w, img.h);
@@ -870,9 +1201,7 @@ pub const Painter = struct {
                 clip.rect.x += gutter.w;
                 clip.rect.w -= gutter.w;
             }
-            try p.clips.append(p.a(), clip);
-            defer _ = p.clips.pop();
-            try p.dl.push(.{ .push_clip = .{ .rect = clip.rect, .radii = clip.radii } });
+            try p.pushClip(clip);
             const ox = content.x - scroll_x;
             const oy = content.y - scroll_y;
             if (numbered and active < il.lines.len and (ts == null or (ts.?.anchor == ts.?.caret and ts.?.extra_selections.len == 0))) {
@@ -998,7 +1327,7 @@ pub const Painter = struct {
                     try p.dl.push(.{ .rect = .{ .rect = .{ .x = @round((ox + c.x) * p.scale) / p.scale, .y = oy + c.y, .w = 1.5, .h = c.h }, .radii = .{}, .color = caret_color } });
                 }
             };
-            try p.dl.push(.pop_clip);
+            try p.popClip();
             if (map) |g| try minimap.draw(p.dl, g, il, p.L.controlText(it.node), st.color, palette.?, ts != null and ts.?.show_minimap_thumb);
             if (box.editor_overview and il.lines.len > 0 and content.h >= 4) {
                 if (ts) |state| {
@@ -1444,7 +1773,11 @@ pub const Painter = struct {
             };
             if (st.background_color.a > 0) try p.dl.push(.{ .rect = .{ .rect = r, .radii = radii, .color = st.background_color } });
             for (st.background_image) |img| switch (img) {
-                .gradient => |g| try p.dl.push(.{ .gradient = .{ .rect = gradientRect(st, r), .radii = radii, .clip = r, .gradient = g } }),
+                .gradient => |g| {
+                    if (f.item.pseudo == .none and st.animations.len != 0)
+                        p.dl.rememberAnimation(f.item.node, .background_position, r, p.dl.cmds.items.len);
+                    try p.dl.push(.{ .gradient = .{ .rect = gradientRect(st, r), .radii = radii, .clip = r, .gradient = g } });
+                },
                 else => {},
             };
             if (bw.top > 0 or bw.bottom > 0 or (f.first and bw.left > 0) or (f.last and bw.right > 0)) {

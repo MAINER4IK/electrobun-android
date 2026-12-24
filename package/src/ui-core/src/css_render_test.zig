@@ -302,13 +302,16 @@ test "CSS rendering: a clipped list paints only intersecting labels and icons, p
         }
         var labels: usize = 0;
         var icons: usize = 0;
+        var clips: usize = 0;
         for (ui.dl.cmds.items) |cmd| switch (cmd) {
             .glyphs => labels += 1,
             .image => icons += 1,
+            .push_clip => clips += 1,
             else => {},
         };
         try t.expect(labels >= 2 and labels <= 4);
         try t.expect(icons >= 2 and icons <= 4);
+        try t.expect(clips <= 1 + labels + icons);
         var image = try pixels(ui);
         defer image.deinit(t.allocator);
         try t.expectEqual([4]u8{ 255, 0, 0, 255 }, image.get(3, 27));
@@ -339,4 +342,199 @@ test "CSS rendering: clip culling keeps transformed and fixed descendants" {
     try t.expectEqual([4]u8{ 255, 0, 0, 255 }, image.get(6, 6));
     try t.expectEqual([4]u8{ 0, 255, 0, 255 }, image.get(111, 41));
     try t.expectEqual(ui.doc.elementById("floating"), ui.dl.hitTest(111, 41));
+}
+
+test "CSS rendering: a sole inline run paints once after flex and retains interactive positioned children" {
+    const ui = try scene(
+        \\<style>body{margin:0}main{display:flex;width:160px;line-height:20px;position:relative}
+        \\#icon{display:inline-block;width:20px;height:20px;vertical-align:top;background:#ff0000}
+        \\#popup{display:none;position:absolute;left:120px;top:0;width:20px;height:20px;background:#00ff00}
+        \\</style><main id="row">label<!--skip--><span id="icon"></span><span id="popup"></span></main>
+    );
+    defer ui.destroy();
+    const row = ui.doc.elementById("row");
+    const icon = ui.doc.elementById("icon");
+    const popup = ui.doc.elementById("popup");
+    try ui.doc.setStyleProperty(row, "display", "block");
+    for ([_]bool{ false, true, false }) |open| {
+        try ui.doc.setStyleProperty(popup, "display", if (open) "block" else "none");
+        _ = try ui.update();
+        const box = ui.layout.getBox(.{ .node = row }).?;
+        try t.expectEqual(!open, box.inline_layout != null);
+        var labels: usize = 0;
+        var icons: usize = 0;
+        for (ui.dl.hits.items) |hit| {
+            if (hit.node == row and hit.text) labels += 1;
+            if (hit.node == icon) {
+                icons += 1;
+                try t.expectEqual(icon, ui.dl.hitTest(hit.rect.x + 2, hit.rect.y + 2));
+            }
+        }
+        try t.expectEqual(1, labels);
+        try t.expectEqual(1, icons);
+        try t.expectEqual(open, ui.dl.hitTest(130, 10) == popup);
+        var image = try pixels(ui);
+        defer image.deinit(t.allocator);
+        try t.expectEqual(@as(u8, if (open) 0 else 255), image.get(130, 10)[0]);
+    }
+}
+
+test "CSS rendering: positioned siblings replay a nested clip once per run across scrolling" {
+    const ui = try scene(
+        \\<style>body{margin:0}main{width:80px;height:60px;overflow:hidden;border-radius:12px}
+        \\section{width:120px;height:40px;overflow:auto;scrollbar-width:none}
+        \\div{position:relative;height:20px;background:#ff0000}
+        \\#blue{background:#0000ff}#last{background:#00ff00}
+        \\#popup{display:none;position:fixed;left:110px;top:4px;width:12px;height:12px;
+        \\background:#ff0000;box-shadow:12px 0 2px #000}</style>
+        \\<main><section id="list"><div></div><div id="blue"></div><div></div>
+        \\<div></div><aside id="popup"></aside><div></div><div></div><div></div><div id="last"></div></section></main>
+    );
+    defer ui.destroy();
+    const list = ui.doc.elementById("list");
+    const last = ui.doc.elementById("last");
+    const popup = ui.doc.elementById("popup");
+    var renderer = cpu.Renderer.init(t.allocator, ui.fonts);
+    defer renderer.deinit();
+    var cache = @import("render/damage.zig").Cache{ .arena = .init(t.allocator) };
+    defer cache.deinit();
+    var target = try cpu.Image.init(t.allocator, 240, 240);
+    defer target.deinit(t.allocator);
+    for (0..4) |step| {
+        const scrolled = step > 0;
+        const opened = step == 2;
+        if (step == 1) {
+            try t.expect(ui.ix.scrollTo(list, 0, 120));
+            _ = try ui.update();
+        }
+        if (step >= 2) {
+            try ui.doc.setStyleProperty(popup, "display", if (opened) "block" else "none");
+            _ = try ui.update();
+        }
+        var pushes: usize = 0;
+        var pops: usize = 0;
+        for (ui.dl.cmds.items) |cmd| switch (cmd) {
+            .push_clip => pushes += 1,
+            .pop_clip => pops += 1,
+            else => {},
+        };
+        // Both original clips have empty flow. Only retain the replay for
+        // all eight rows. An intervening fixed overlay splits that run.
+        try t.expectEqual(@as(usize, if (opened) 4 else 2), pushes);
+        try t.expectEqual(opened, ui.dl.hitTest(115, 10) == popup);
+        try t.expectEqual(pushes, pops);
+        const visible = if (scrolled) last else ui.doc.elementById("blue");
+        try t.expectEqual(visible, ui.dl.hitTest(40, 30));
+        try t.expect(ui.dl.hitTest(86, 30) != visible);
+        var retained = false;
+        for (ui.dl.hits.items) |hit| if (hit.node == last) {
+            retained = true;
+            try t.expectEqual(80, hit.clip.w);
+            try t.expectEqual(40, hit.clip.h);
+        };
+        try t.expect(retained);
+        var image = try pixels(ui);
+        defer image.deinit(t.allocator);
+        _ = try cache.render(&renderer, &ui.dl, &target, 1);
+        try t.expectEqualSlices(u8, image.px, target.px);
+        try t.expectEqual(opened, image.get(128, 10)[0] < 128);
+        const white = [4]u8{ 255, 255, 255, 255 };
+        try t.expectEqual(white, image.get(0, 0));
+        try t.expectEqual(white, image.get(86, 30));
+        try t.expectEqual(white, image.get(40, 46));
+        try t.expectEqual(if (scrolled) [4]u8{ 0, 255, 0, 255 } else [4]u8{ 0, 0, 255, 255 }, image.get(40, 30));
+    }
+}
+
+// Render the same, already laid-out tree into a fresh display list. This
+// also catches stale caret/text hit targets that a pixel diff cannot see.
+fn expectFullPaint(ui: *Ui) !void {
+    const paint = @import("paint.zig");
+    var full = paint.DisplayList.init(t.allocator);
+    defer full.deinit();
+    var painter = paint.Painter{ .doc = ui.doc, .L = &ui.layout, .dl = &full, .hooks = ui.paint_hooks, .scale = ui.scale };
+    try painter.paint();
+    try t.expectEqualDeep(full.cmds.items, ui.dl.cmds.items);
+    try t.expectEqualDeep(full.hits.items, ui.dl.hits.items);
+    try t.expectEqualDeep(full.drag_regions.items, ui.dl.drag_regions.items);
+    try t.expectEqualDeep(full.surfaces.items, ui.dl.surfaces.items);
+    var actual = try pixels(ui);
+    defer actual.deinit(t.allocator);
+    var expected = try cpu.Image.init(t.allocator, 240, 240);
+    defer expected.deinit(t.allocator);
+    var renderer = cpu.Renderer.init(t.allocator, ui.fonts);
+    defer renderer.deinit();
+    renderer.store = &ui.images;
+    try renderer.render(&full, &expected, 1);
+    try t.expectEqualSlices(u8, expected.px, actual.px);
+}
+
+test "CSS rendering: retained flow groups preserve pixels and hits through hover, scroll and replacement" {
+    const ui = try scene(
+        \\<style>body{margin:0}section{overflow:auto;width:210px;height:140px}
+        \\div{padding:2px;height:26px;background:#abcdef;border:1px solid #f84}
+        \\span:hover{color:red;pointer-events:none}div:hover{background:#55e}
+        \\#pin{position:fixed;left:190px;top:9px;z-index:8;background:#a88}
+        \\</style><section id="s"><div>A<span id="a">one</span></div><div id="b">two</div>
+        \\<div>three</div><div>four</div><div>five</div><div>six</div><div>seven</div>
+        \\<div>eight</div><div>nine</div><div>ten</div></section><aside id="pin">!</aside>
+    );
+    defer ui.destroy();
+    ui.doc.needs_paint = true;
+    _ = try ui.update();
+    try t.expect(ui.dl.retained.count >= 6);
+    try t.expect(ui.dl.retained.buffer.len <= 256 * 1024);
+    try expectFullPaint(ui);
+    // Invalidate just the descendant, then its row and the next row.
+    ui.doc.setState(ui.doc.elementById("a"), .{ .hover = true });
+    _ = try ui.update();
+    try t.expect(ui.dl.retained.reused >= 5);
+    try expectFullPaint(ui);
+    ui.ix.pointerMove(65, 43, .{});
+    _ = try ui.update();
+    try t.expect(ui.dl.retained.reused >= 4);
+    try expectFullPaint(ui);
+    try t.expect(ui.ix.scrollTo(ui.doc.elementById("s"), 0, 60));
+    _ = try ui.update();
+    try t.expectEqual(0, ui.dl.retained.reused);
+    try expectFullPaint(ui);
+    try t.expect(ui.ix.scrollTo(ui.doc.elementById("s"), 0, 0));
+    _ = try ui.update();
+    try t.expect(ui.dl.retained.reused >= 4);
+    try expectFullPaint(ui);
+    ui.doc.destroy(ui.doc.elementById("b"));
+    _ = try ui.update();
+    try t.expectEqual(0, ui.dl.retained.count);
+    try expectFullPaint(ui);
+}
+
+test "CSS rendering: retained clipped labels track scroll offsets and animated colors" {
+    const ui = try scene(
+        \\<style>body{margin:0}div{height:18px;width:140px;overflow:hidden;border:1px solid #666;
+        \\background:red;white-space:nowrap}</style><div id="row">a long line to scroll horizontally</div>
+        \\<div>label</div><div>label</div><div>label</div><div>label</div>
+        \\<div>label</div><div>label</div><div>label</div><div>label</div>
+    );
+    defer ui.destroy();
+    const id = ui.doc.elementById("row");
+    for (0..2) |_| {
+        ui.doc.needs_paint = true;
+        _ = try ui.update();
+    }
+    try t.expect(ui.doc.node(id).paint_slot != 0);
+    const prior = ui.dl.retained.reused;
+    try t.expect(prior > 1);
+    ui.doc.node(id).scroll_x = 17;
+    ui.doc.needs_paint = true;
+    _ = try ui.update();
+    try t.expectEqual(prior - 1, ui.dl.retained.reused);
+    try expectFullPaint(ui);
+    ui.doc.node(id).scroll_x = 0;
+    try ui.animator.springTo(id, .background_color, .{ .color = Color.hex(0x003399) }, .{});
+    for (0..3) |frame| {
+        ui.tick(@as(f64, @floatFromInt(frame + 1)) / 60);
+        _ = try ui.update();
+        try t.expectEqual(prior - 1, ui.dl.retained.reused);
+        try expectFullPaint(ui);
+    }
 }

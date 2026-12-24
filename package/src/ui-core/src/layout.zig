@@ -323,22 +323,54 @@ pub const Layout = struct {
         return true;
     }
 
+    /// Iterate in tree order without materializing a temporary list. The
+    /// child links and generated content must stay stable during the walk.
+    pub const ChildIterator = struct {
+        doc: *const Document,
+        owner: NodeId = null_id,
+        child: NodeId = null_id,
+        before: bool = false,
+        after: bool = false,
+
+        pub fn next(it: *ChildIterator) ?Item {
+            if (it.before) {
+                it.before = false;
+                return .{ .node = it.owner, .pseudo = .before };
+            }
+            while (it.child != null_id) {
+                const id = it.child;
+                const n = it.doc.node(id);
+                it.child = n.next;
+                if (n.kind == .comment) continue;
+                if (n.kind == .element and style_mod.get(n) == null) continue;
+                return .{ .node = id };
+            }
+            if (it.after) {
+                it.after = false;
+                return .{ .node = it.owner, .pseudo = .after };
+            }
+            return null;
+        }
+    };
+
+    pub fn childIterator(L: *const Layout, owner: Item) ChildIterator {
+        var it = ChildIterator{ .doc = L.doc };
+        if (owner.pseudo != .none) return it;
+        const n = L.doc.node(owner.node);
+        if (n.kind != .element or isReplaced(L.doc, owner.node)) return it;
+        it.owner = owner.node;
+        it.child = n.first_child;
+        if (style_mod.get(n)) |s| {
+            it.before = s.before != null;
+            it.after = s.after != null;
+        }
+        return it;
+    }
+
     /// Layout children of an element: ::before, element/text children, ::after.
     pub fn children(L: *const Layout, owner: Item, out: *std.ArrayList(Item), a: Allocator) !void {
-        if (owner.pseudo != .none) return;
-        const n = L.doc.node(owner.node);
-        if (n.kind != .element) return;
-        if (isReplaced(L.doc, owner.node)) return;
-        const ns = style_mod.get(n);
-        if (ns) |s| if (s.before != null) try out.append(a, .{ .node = owner.node, .pseudo = .before });
-        var c = n.first_child;
-        while (c != null_id) : (c = L.doc.node(c).next) {
-            const cn = L.doc.node(c);
-            if (cn.kind == .comment) continue;
-            if (cn.kind == .element and style_mod.get(cn) == null) continue;
-            try out.append(a, .{ .node = c });
-        }
-        if (ns) |s| if (s.after != null) try out.append(a, .{ .node = owner.node, .pseudo = .after });
+        var it = L.childIterator(owner);
+        while (it.next()) |item| try out.append(a, item);
     }
 
     // -----------------------------------------------------------------------
@@ -388,6 +420,10 @@ pub const Layout = struct {
             doc.node(root_el).flags.layout_dirty = true;
         }
         if (!doc.node(root_el).flags.layout_dirty and !doc.node(doc.root).flags.layout_dirty) return false;
+        // Paint captures absolute coordinates and may also depend on
+        // anonymous inline fragments. Retire them before any reflow.
+        doc.layout_epoch +%= 1;
+        doc.has_paint_slots = false;
         L.computed = 0;
         L.cache_hits = 0;
         _ = L.scratch.reset(.retain_capacity);
@@ -859,9 +895,8 @@ pub const Layout = struct {
     fn shiftChildren(L: *Layout, it: Item, box: *Box, dy: f32) void {
         if (box.inline_layout) |il| shiftInline(il, dy);
         for (box.anon.items) |*an| an.y += dy;
-        var kids: std.ArrayList(Item) = .empty;
-        L.children(it, &kids, L.scratch.allocator()) catch return;
-        for (kids.items) |k| {
+        var kids = L.childIterator(it);
+        while (kids.next()) |k| {
             if (L.getBox(k)) |kb| if (kb.placed) {
                 kb.y += dy;
             };
@@ -1019,9 +1054,8 @@ pub const Layout = struct {
         if (kst.display == .inline_ and !isReplaced(doc, k.node)) {
             if (L.getBox(k)) |kb| kb.placed = false;
             try b.addOpen(k, kst, inlineEdge(kst, cb_w, true));
-            var kids: std.ArrayList(Item) = .empty;
-            try L.children(k, &kids, L.scratch.allocator());
-            for (kids.items) |c| try L.collectInline(b, c, cb_w, cb_h, avail);
+            var kids = L.childIterator(k);
+            while (kids.next()) |c| try L.collectInline(b, c, cb_w, cb_h, avail);
             try b.addClose(k, kst, inlineEdge(kst, cb_w, false));
             return;
         }
@@ -1740,6 +1774,13 @@ pub const Layout = struct {
         return .{ x, y };
     }
 
+    /// Fixed boxes are stored relative to their parent's layout origin.
+    /// Recover it without the paint-time scroll or relative offsets.
+    pub fn fixedParentOrigin(L: *Layout, item: Item) [2]f32 {
+        const parent = if (item.pseudo == .none) L.doc.node(item.node).parent else item.node;
+        return L.offsetToAncestor(.{ .node = parent }, L.doc.documentElement());
+    }
+
     fn placeAbsolute(L: *Layout, pa: AbsPending, cb: Item, kst: *const Style, viewport: bool) !void {
         const cbb = L.getBox(cb).?;
         var cb_x: f32 = cbb.border.left;
@@ -2076,6 +2117,31 @@ test "inline wrapping" {
     const il = b.inline_layout.?;
     try std.testing.expectEqual(@as(usize, 2), il.lines.len);
     try std.testing.expectApproxEqAbs(@as(f32, 45), il.lines[0].w, 0.01);
+}
+
+test "clipped labels reuse the cached ellipsis for each font size" {
+    const t = try TestDoc.init(
+        \\<style>div { width:40px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:10px }</style>
+        \\<div id="first">abcdefghijkl</div><div id="next">mnopqrstuvwx</div><div id="big" style="font-size:20px">abcdefghijkl</div>
+    , 200, 100);
+    defer t.deinit();
+
+    // The generated glyph must already be cached, independently of the
+    // label text. The mock font advances by half its size.
+    const cached = t.L.shape_count;
+    var probe: std.ArrayList(font.Glyph) = .empty;
+    defer probe.deinit(std.testing.allocator);
+    for ([_][]const u8{ "#first", "#next", "#big" }, [_]f32{ 5, 5, 10 }) |selector, width| {
+        const il = boxOfNode(t.doc.node(t.q(selector))).?.inline_layout.?;
+        const tail = il.frags[il.frags.len - 1];
+        try std.testing.expect(tail.ellipsis);
+        try std.testing.expectEqual(width, tail.w);
+        const glyph = il.glyphs[tail.glyph_start];
+        try std.testing.expectEqual(0x2026, glyph.id);
+        probe.clearRetainingCapacity();
+        try t.L.shapeCached(glyph.font, "\u{2026}", &probe, std.testing.allocator);
+        try std.testing.expectEqual(cached, t.L.shape_count);
+    }
 }
 
 test "flex row with grow and gap" {
@@ -2935,4 +3001,30 @@ test "shape cache arena ownership survives eviction by many short runs" {
     after.clearRetainingCapacity();
     try t.L.shapeCached(0, "after", &after, gpa);
     try std.testing.expectEqualSlices(font.Glyph, before.items, after.items);
+}
+
+test "paint-only attribute changes preserve layout, including descendants and borrowed inline tracks" {
+    const t = try TestDoc.init(
+        \\<style>body { margin:0 } .active { background:red } .big span {font-size:32px}</style>
+        \\<div id="grid" style="display:grid;grid-template-columns:90px 80px"><div><span>one</span></div><div id="end">end</div></div>
+    , 400, 200);
+    defer t.deinit();
+    const grid_id = t.q("#grid");
+    try std.testing.expectEqual(@as(f32, 90), t.rect("#end").x);
+    try t.doc.setAttribute(grid_id, "class", "active");
+    _ = try t.engine.update(t.doc);
+    try std.testing.expect(!try t.L.run(400, 200));
+    try std.testing.expect(t.doc.needs_paint);
+    try t.doc.setAttribute(grid_id, "style", "display:grid;grid-template-columns:90px 80px;opacity:.5");
+    _ = try t.engine.update(t.doc);
+    try std.testing.expect(!try t.L.run(400, 200));
+    t.doc.releaseRetired();
+    try t.doc.setAttribute(grid_id, "style", "display:grid;grid-template-columns:50px 80px;opacity:.5");
+    _ = try t.engine.update(t.doc);
+    try std.testing.expect(try t.L.run(400, 200));
+    try std.testing.expectEqual(@as(f32, 50), t.rect("#end").x);
+    try t.doc.setAttribute(grid_id, "class", "big");
+    _ = try t.engine.update(t.doc);
+    try std.testing.expect(try t.L.run(400, 200));
+    try std.testing.expectEqual(@as(f32, 32), style_mod.of(t.doc, t.q("span")).font_size);
 }

@@ -224,6 +224,7 @@ struct WindowsUI {
     void *view;
     bool (*takeExposure)(void *);
     bool justPresented;
+    ComponentGdiBitmap bitmap;
     Surface gpu;
     ID3D12DescriptorHeap *textures;
     ID3D12PipelineState *blurPipeline;
@@ -597,6 +598,7 @@ extern "C" WindowsUI *componentNativeCreate(unsigned slot, void *view) {
 extern "C" void componentNativeDestroy(WindowsUI *ui) {
     if (!ui || !ui->hwnd) return;
     ui->disableGPU();
+    ui->bitmap.close();
     *ui = {};
     dispatcher.release();
 }
@@ -609,6 +611,30 @@ extern "C" void componentNativeAtlas(WindowsUI *ui, unsigned i, unsigned x, unsi
                                       unsigned w, unsigned h, const void *pixels) {
     if (componentNativeSoftware(ui) || i >= 3 || !pixels || !w || !h) return;
     if (!ui->maps[i].write(x, y, w, h, pixels)) ui->disableGPU();
+}
+
+// Dirty bounds are in framebuffer pixels. A new/reshaped surface or an
+// exposed HWND has no usable prior contents. Older wrappers cannot distinguish
+// real exposures from internally paced frames, so retain full blits there.
+extern "C" size_t componentNativeRasterRegions(WindowsUI *ui, unsigned w, unsigned h,
+                                               const void *bytes, size_t len,
+                                               const uint32_t (*regions)[4], size_t count) {
+    if (!ui || !ui->hwnd || ui->gpu.swap || !validDimensions(w, h) || !bytes ||
+        len != size_t(w) * h * 4) return 0;
+    // One exposure decision and one device context for the entire frame.
+    if (regions && (!ui->takeExposure || ui->takeExposure(ui->view))) regions = nullptr;
+    HDC dc = GetDC(ui->hwnd);
+    const size_t written = ui->bitmap.submitRegions(dc, w, h, static_cast<const unsigned char *>(bytes), regions, count);
+    if (dc) ReleaseDC(ui->hwnd, dc);
+    ui->justPresented = written != 0;
+    return written;
+}
+
+extern "C" size_t componentNativeRaster(WindowsUI *ui, unsigned w, unsigned h,
+                                       const void *bytes, size_t len, const uint32_t *dirty) {
+    if (!dirty) return componentNativeRasterRegions(ui, w, h, bytes, len, nullptr, 0);
+    const uint32_t rect[][4] = {{dirty[0], dirty[1], dirty[2], dirty[3]}};
+    return componentNativeRasterRegions(ui, w, h, bytes, len, rect, 1);
 }
 
 extern "C" bool componentNativeRender(WindowsUI *ui, unsigned w, unsigned h, float scale,
@@ -624,8 +650,7 @@ extern "C" bool componentNativeRender(WindowsUI *ui, unsigned w, unsigned h, flo
             if (ui->gpu.draw(w, h, bytes, 0)) return true;
             ui->disableGPU();
         }
-        ui->justPresented = presentBitmap(ui->hwnd, nullptr, w, h, bytes);
-        return ui->justPresented;
+        return componentNativeRaster(ui, w, h, bytes, len, nullptr) != 0;
     }
     if (componentNativeSoftware(ui) || !(scale > 0) || !isfinite(scale)) return false;
     Frame frame{images, imageCount, layers, layerCount, 0, 0};
@@ -644,8 +669,9 @@ extern "C" void componentNativeRepaint(WindowsUI *ui, unsigned w, unsigned h,
                                       const void *bytes, size_t len) {
     if (!ui || !ui->hwnd || ui->gpu.swap || !bytes || !validDimensions(w, h) ||
         len != size_t(w)*h*4) return;
-    bool exposed = !ui->takeExposure || ui->takeExposure(ui->view);
-    if (!ui->justPresented && exposed) presentBitmap(ui->hwnd, nullptr, w, h, bytes);
+    // Consume a second exposure even if a nested WM_PAINT arrived during a blit.
+    bool exposed = ui->takeExposure ? ui->takeExposure(ui->view) : !ui->justPresented;
+    if (exposed) componentNativeRaster(ui, w, h, bytes, len, nullptr);
     ui->justPresented = false;
 }
 

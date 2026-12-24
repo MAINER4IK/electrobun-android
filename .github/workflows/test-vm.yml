@@ -171,6 +171,7 @@ jobs:
       - uses: ./.github/actions/install-hutch
         with:
           channel: canary
+      - uses: ./.github/actions/managed-compiler
       - name: Verify native Windows GPU runner architecture
         if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.windows_gpu_only
         working-directory: package
@@ -207,6 +208,13 @@ jobs:
         run: |
           echo "Disk space before cleanup:"
           df -h /
+          # Removing several Xcode bundles costs minutes on Intel runners.
+          # Preserve the existing low-space path for large Kitchen disk images.
+          free_kib="$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR == 2 { print $4 }')"
+          if [[ "$free_kib" =~ ^[0-9]+$ ]] && (( free_kib >= 80 * 1024 * 1024 )); then
+            echo "At least 80 GiB available. Keeping all installed SDKs."
+            exit 0
+          fi
           # Keep the selected Xcode, but remove the other full Xcode installs
           # preloaded on GitHub's macOS image. Kitchen only needs the selected
           # macOS SDK and its multiple signed bundles otherwise exhaust the
@@ -267,6 +275,8 @@ jobs:
         with:
           job: vm
           ref: ${{ inputs.ref || github.ref }}
+
+      - uses: ./.github/actions/vendor-compiler
 
       - name: Install dependencies
         working-directory: package

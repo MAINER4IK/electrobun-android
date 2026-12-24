@@ -3,8 +3,11 @@
 #endif
 #include "updater_spawn.h"
 
-#ifdef _WIN32
-/* Windows hands off through Task Scheduler instead of POSIX spawn. */
+#if defined(_WIN32) || defined(__ANDROID__)
+/* Windows hands off through Task Scheduler instead of POSIX spawn. Android's
+ * bionic only exposes posix_spawn from API 28, has no closefrom extension, and
+ * has no supported detached helper handoff; Android updates go through the
+ * platform package installer instead. */
 int electrobun_updater_spawn(const char *helper, const char *plan, int *child_pid) {
     (void)helper;
     (void)plan;
@@ -46,9 +49,11 @@ int electrobun_updater_spawn(const char *helper, const char *plan, int *child_pi
         result = posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", fd == 0 ? O_RDONLY : O_WRONLY, 0);
         if (result != 0) goto destroy_actions;
     }
-#ifdef __linux__
+#if defined(__linux__) && !defined(__ANDROID__)
     /* Never keep UI/platform-app sockets or profile handles alive while the
-     * detached helper waits for the old application to terminate. */
+     * detached helper waits for the old application to terminate. Android
+     * bionic does not provide the GNU closefrom extension; the Android host
+     * does not run the desktop updater handoff. */
     result = posix_spawn_file_actions_addclosefrom_np(&actions, 3);
     if (result != 0) goto destroy_actions;
 #endif

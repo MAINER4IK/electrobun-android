@@ -222,6 +222,30 @@ pub const Reporter = struct {
         return a.dupeSentinel(u8, &self.installation_id, 0);
     }
 
+    /// Effective collection state. A host cannot infer this from the preference
+    /// it sent: channel policy and vendor policy also decide whether events are
+    /// queued, so the SDK reports back what the reporter actually does.
+    pub const State = struct {
+        enabled: bool,
+        collection_allowed: bool,
+        custom_events_enabled: bool,
+        stopped: bool,
+        /// The persisted explicit choice; null until the user decides.
+        consent: ?bool,
+    };
+
+    pub fn collectionState(self: *Reporter) State {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return .{
+            .enabled = self.enabled,
+            .collection_allowed = self.collection_allowed,
+            .custom_events_enabled = self.custom_events_enabled,
+            .stopped = self.stopped.load(.acquire),
+            .consent = self.consent_enabled,
+        };
+    }
+
     pub fn track(self: *Reporter, name: []const u8, properties_json: []const u8) !void {
         if (!validName(name, 80, true) or isLifecycleName(name) or properties_json.len > max_event_bytes) return error.InvalidInsightsEvent;
         const properties = try std.json.parseFromSlice(std.json.Value, self.allocator, properties_json, .{});

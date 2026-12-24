@@ -40,6 +40,85 @@ fn installRootNameOverrideWithAllocator(gpa: std.mem.Allocator) ?[:0]u8 {
     return gpa.dupeSentinel(u8, value, 0) catch null;
 }
 
+// `std.Io.Threaded` interrupts a worker blocked in a syscall by sending it
+// `SIGIO`, and installs a do-nothing action for that signal while its pool is
+// alive. On Android that install does not take effect: bionic's `struct
+// sigaction` is 32 bytes while `std.c.Sigaction` describes the 152-byte glibc
+// layout, so `std.posix.sigaction` writes the wrong fields and the kernel keeps
+// `SIG_DFL` for `SIGIO`. `SIG_DFL` for `SIGIO` terminates the process, so the
+// first cancellation signal a pool sends to one of its workers kills the host
+// process. The Core is a shared library inside the Bun runtime, so the runtime
+// dies with 128 + 29 = 157 the moment Insights shuts down.
+//
+// The kernel `rt_sigaction` ABI is the one Zig can describe correctly
+// (`std.os.linux.Sigaction` plus the restorer that `std.os.linux.sigaction`
+// supplies), so install the no-op action through the syscall, after every pool
+// init because the pool's own libc call resets the action. It stays installed
+// for the process lifetime: `SIG_DFL` is the only alternative and it is fatal.
+// `SIGPIPE` gets the same treatment in reverse - restore the action the host had
+// before the pool's broken libc install wiped it.
+const cancellation_signal_guard = if (builtin.os.tag == .windows or !builtin.abi.isAndroid()) struct {
+    fn beforePoolInit() void {}
+    fn afterPoolInit() void {}
+    fn afterPoolShutdown() void {}
+} else struct {
+    const linux = std.os.linux;
+
+    var host_actions_known = false;
+    var host_sig_io: linux.Sigaction = undefined;
+    var host_sig_pipe: linux.Sigaction = undefined;
+
+    fn doNothing(_: linux.SIG) callconv(.c) void {}
+
+    fn install() void {
+        const action: linux.Sigaction = .{
+            .handler = .{ .handler = doNothing },
+            .mask = .{0},
+            .flags = 0,
+        };
+        // A failure here leaves the default action in place, which is fatal, so
+        // report it on the one channel available: the Core's last-error text.
+        if (linux.sigaction(.IO, &action, null) != 0) {
+            setLastError("Failed to install the SIGIO cancellation guard", .{});
+        }
+    }
+
+    fn restoreHostSignals() void {
+        if (!host_actions_known) return;
+        _ = linux.sigaction(.PIPE, &host_sig_pipe, null);
+    }
+
+    fn beforePoolInit() void {
+        if (host_actions_known) return;
+        if (linux.sigaction(.IO, null, &host_sig_io) != 0) return;
+        if (linux.sigaction(.PIPE, null, &host_sig_pipe) != 0) return;
+        host_actions_known = true;
+    }
+
+    fn afterPoolInit() void {
+        install();
+        restoreHostSignals();
+    }
+
+    fn afterPoolShutdown() void {
+        // The pool's shutdown restores the action it read at init, which its
+        // broken libc install already turned into `SIG_DFL`.
+        install();
+        restoreHostSignals();
+    }
+};
+
+fn initIoPool(threaded: *std.Io.Threaded) void {
+    cancellation_signal_guard.beforePoolInit();
+    threaded.* = std.Io.Threaded.init(allocator, .{});
+    cancellation_signal_guard.afterPoolInit();
+}
+
+fn deinitIoPool(threaded: *std.Io.Threaded) void {
+    threaded.deinit();
+    cancellation_signal_guard.afterPoolShutdown();
+}
+
 // Lazily-initialized event-loop-free Io implementation. The library keeps its
 // C-ABI surface unchanged, so `std.Io` is not threaded through call sites.
 var io_state: struct {
@@ -53,7 +132,7 @@ fn coreIo() std.Io {
             2 => return io_state.threaded.io(),
             0 => {
                 if (io_state.status.cmpxchgStrong(0, 1, .acquire, .acquire) == null) {
-                    io_state.threaded = std.Io.Threaded.init(allocator, .{});
+                    initIoPool(&io_state.threaded);
                     io_state.status.store(2, .release);
                     return io_state.threaded.io();
                 }
@@ -878,17 +957,17 @@ export fn updaterConfigure(json: [*:0]const u8) bool {
         setLastError("Failed to allocate updater worker", .{});
         return false;
     };
-    threaded.* = std.Io.Threaded.init(allocator, .{});
+    initIoPool(threaded);
     const engine = allocator.create(updater.Engine) catch {
         config.deinit();
-        threaded.deinit();
+        deinitIoPool(threaded);
         allocator.destroy(threaded);
         return false;
     };
     engine.* = updater.Engine.init(allocator, threaded.io(), config) catch |err| {
         config.deinit();
         allocator.destroy(engine);
-        threaded.deinit();
+        deinitIoPool(threaded);
         allocator.destroy(threaded);
         setLastError("Failed to initialize updater: {s}", .{@errorName(err)});
         return false;
@@ -896,7 +975,7 @@ export fn updaterConfigure(json: [*:0]const u8) bool {
     engine.start() catch |err| {
         engine.deinit();
         allocator.destroy(engine);
-        threaded.deinit();
+        deinitIoPool(threaded);
         allocator.destroy(threaded);
         setLastError("Failed to start updater: {s}", .{@errorName(err)});
         return false;
@@ -966,7 +1045,7 @@ export fn updaterShutdown() void {
         updater_engine = null;
     }
     if (updater_io) |threaded| {
-        threaded.deinit();
+        deinitIoPool(threaded);
         allocator.destroy(threaded);
         updater_io = null;
     }
@@ -1014,7 +1093,10 @@ var installation_id: ?[32]u8 = null;
 var installation_scope: ?[32]u8 = null;
 
 fn configureInstallation(options: installation_identity.Options) bool {
-    installation_identity.validate(options) catch return false;
+    installation_identity.validate(options) catch |err| {
+        setLastError("Invalid installation configuration: {s}", .{@errorName(err)});
+        return false;
+    };
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
     hash.update(options.storagePath);
     var scope: [32]u8 = undefined;
@@ -1022,14 +1104,21 @@ fn configureInstallation(options: installation_identity.Options) bool {
     installation_mutex.lockUncancelable(std.Io.Threaded.global_single_threaded.io());
     defer installation_mutex.unlock(std.Io.Threaded.global_single_threaded.io());
     if (installation_scope) |existing| return std.mem.eql(u8, &existing, &scope);
-    const id = installation_identity.loadOrCreate(allocator, coreIo(), options) catch return false;
+    const id = installation_identity.loadOrCreate(allocator, coreIo(), options) catch |err| {
+        setLastError("Failed to load or create the installation identity: {s}", .{@errorName(err)});
+        return false;
+    };
     installation_id = id;
     installation_scope = scope;
     return true;
 }
 
 export fn installationConfigure(json: [*:0]const u8) bool {
-    const options = std.json.parseFromSlice(installation_identity.Options, allocator, std.mem.span(json), .{ .ignore_unknown_fields = true }) catch return false;
+    clearLastError();
+    const options = std.json.parseFromSlice(installation_identity.Options, allocator, std.mem.span(json), .{ .ignore_unknown_fields = true }) catch |err| {
+        setLastError("Invalid installation configuration JSON: {s}", .{@errorName(err)});
+        return false;
+    };
     defer options.deinit();
     return configureInstallation(options.value);
 }
@@ -1086,6 +1175,78 @@ test "shared installation ABI works without Insights and survives reporter shutd
     try std.testing.expect(insightsGetInstallationId() == null);
 }
 
+test "Insights reports effective collection state and why tracking was rejected" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const a = std.testing.allocator;
+    const path = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(path);
+    installation_id = null;
+    installation_scope = null;
+    defer {
+        insightsShutdown();
+        installation_id = null;
+        installation_scope = null;
+    }
+
+    const json = try std.json.Stringify.valueAlloc(a, insights.Options{
+        .appId = "android-dev-app",
+        .storagePath = path,
+        .version = "1.0.0",
+        .buildHash = "abc123",
+        .channel = "dev",
+    }, .{});
+    defer a.free(json);
+    const json_z = try a.dupeSentinel(u8, json, 0);
+    defer a.free(json_z);
+    try std.testing.expect(insightsConfigure(json_z.ptr));
+
+    const State = struct {
+        configured: bool,
+        enabled: bool,
+        collectionAllowed: bool,
+        customEventsEnabled: bool,
+        stopped: bool,
+        consent: ?bool,
+    };
+
+    const read_state = struct {
+        fn call(alloc: std.mem.Allocator) !State {
+            const ptr_value = insightsGetState() orelse return error.MissingInsightsState;
+            defer freeCoreString(ptr_value);
+            const parsed = try std.json.parseFromSlice(State, alloc, std.mem.span(ptr_value), .{});
+            defer parsed.deinit();
+            return parsed.value;
+        }
+    }.call;
+
+    // A dev build never submits to the public service, so collection stays off
+    // even after an explicit opt-in and the preference must not be reported as
+    // active collection.
+    const initial = try read_state(a);
+    try std.testing.expect(initial.configured);
+    try std.testing.expect(!initial.enabled);
+    try std.testing.expect(!initial.collectionAllowed);
+    try std.testing.expect(initial.customEventsEnabled);
+    try std.testing.expect(initial.consent == null);
+
+    insightsSetEnabled(true);
+    const opted_in = try read_state(a);
+    try std.testing.expect(!opted_in.enabled);
+    // The choice is remembered even though this channel may not collect.
+    try std.testing.expect(opted_in.consent == true);
+
+    clearLastError();
+    try std.testing.expect(!insightsTrack("hello_mobile_probe", "{}"));
+    const reason = std.mem.span(electrobun_core_last_error());
+    try std.testing.expect(std.mem.indexOf(u8, reason, "channel") != null);
+
+    insightsShutdown();
+    const stopped = try read_state(a);
+    try std.testing.expect(!stopped.configured);
+    try std.testing.expect(!stopped.enabled);
+}
+
 // One independent reporter per application process. SDK shutdown joins its
 // worker before unloading the core library. No update API is involved.
 var insights_mutex: synchronization.Mutex = .init;
@@ -1101,22 +1262,22 @@ export fn insightsConfigure(json: [*:0]const u8) bool {
     // Repeated SDK setup must not rotate an active session.
     if (insights_reporter != null) return true;
     const threaded = allocator.create(std.Io.Threaded) catch return false;
-    threaded.* = std.Io.Threaded.init(allocator, .{});
+    initIoPool(threaded);
     const reporter = allocator.create(insights.Reporter) catch {
-        threaded.deinit();
+        deinitIoPool(threaded);
         allocator.destroy(threaded);
         return false;
     };
     reporter.* = insights.Reporter.init(allocator, threaded.io(), options.value) catch {
         allocator.destroy(reporter);
-        threaded.deinit();
+        deinitIoPool(threaded);
         allocator.destroy(threaded);
         return false;
     };
     reporter.start() catch {
         reporter.deinit();
         allocator.destroy(reporter);
-        threaded.deinit();
+        deinitIoPool(threaded);
         allocator.destroy(threaded);
         return false;
     };
@@ -1125,11 +1286,33 @@ export fn insightsConfigure(json: [*:0]const u8) bool {
     return true;
 }
 
+/// Explains why `Reporter.track` rejected an event. The SDK surfaces this
+/// through `electrobun_core_last_error`, so a host sees the policy instead of
+/// guessing at a bare `false`.
+fn insightsRejectionReason(state: insights.Reporter.State) []const u8 {
+    if (state.stopped) return "Insights has been shut down";
+    if (state.enabled) return "The Insights service has disabled custom events";
+    if (!state.collection_allowed) return "Insights collection is disabled for this build channel; dev builds only collect against an explicitly enabled http endpoint";
+    return "Insights collection is disabled; enable collection before tracking events";
+}
+
 export fn insightsTrack(name: [*:0]const u8, properties_json: [*:0]const u8) bool {
+    clearLastError();
     insights_mutex.lockUncancelable(std.Io.Threaded.global_single_threaded.io());
     defer insights_mutex.unlock(std.Io.Threaded.global_single_threaded.io());
-    const reporter = insights_reporter orelse return false;
-    reporter.track(std.mem.span(name), std.mem.span(properties_json)) catch return false;
+    const reporter = insights_reporter orelse {
+        setLastError("Insights is not configured", .{});
+        return false;
+    };
+    reporter.track(std.mem.span(name), std.mem.span(properties_json)) catch |err| {
+        switch (err) {
+            error.InsightsDisabled => setLastError("{s}", .{insightsRejectionReason(reporter.collectionState())}),
+            error.InvalidInsightsEvent => setLastError("Insights rejected the event name or size", .{}),
+            error.InvalidInsightsProperties => setLastError("Insights rejected the event properties", .{}),
+            else => setLastError("insightsTrack failed: {s}", .{@errorName(err)}),
+        }
+        return false;
+    };
     return true;
 }
 
@@ -1156,6 +1339,51 @@ export fn insightsGetInstallationId() ?[*:0]u8 {
     return (reporter.installationId(allocator) catch return null).ptr;
 }
 
+const InsightsStateSnapshot = struct {
+    configured: bool,
+    enabled: bool,
+    collectionAllowed: bool,
+    customEventsEnabled: bool,
+    stopped: bool,
+    consent: ?bool,
+};
+
+/// Read-only view of the reporter's effective state, so a host can show what
+/// collection actually does instead of echoing the preference it requested.
+/// Caller releases the returned copy with freeCoreString.
+export fn insightsGetState() ?[*:0]u8 {
+    clearLastError();
+    insights_mutex.lockUncancelable(std.Io.Threaded.global_single_threaded.io());
+    defer insights_mutex.unlock(std.Io.Threaded.global_single_threaded.io());
+    const snapshot: InsightsStateSnapshot = if (insights_reporter) |reporter| blk: {
+        const state = reporter.collectionState();
+        break :blk .{
+            .configured = true,
+            .enabled = state.enabled,
+            .collectionAllowed = state.collection_allowed,
+            .customEventsEnabled = state.custom_events_enabled,
+            .stopped = state.stopped,
+            .consent = state.consent,
+        };
+    } else .{
+        .configured = false,
+        .enabled = false,
+        .collectionAllowed = false,
+        .customEventsEnabled = false,
+        .stopped = false,
+        .consent = null,
+    };
+    const json = std.json.Stringify.valueAlloc(allocator, snapshot, .{}) catch {
+        setLastError("Failed to allocate the Insights state", .{});
+        return null;
+    };
+    defer allocator.free(json);
+    return (allocator.dupeSentinel(u8, json, 0) catch {
+        setLastError("Failed to allocate the Insights state", .{});
+        return null;
+    }).ptr;
+}
+
 export fn insightsFlush() void {
     insights_mutex.lockUncancelable(std.Io.Threaded.global_single_threaded.io());
     defer insights_mutex.unlock(std.Io.Threaded.global_single_threaded.io());
@@ -1173,7 +1401,7 @@ export fn insightsShutdown() void {
     // Telemetry is the only user of this pool. Joining it matters for native
     // SDKs that unload the dynamic library immediately after shutdown.
     if (insights_io) |threaded| {
-        threaded.deinit();
+        deinitIoPool(threaded);
         allocator.destroy(threaded);
         insights_io = null;
     }

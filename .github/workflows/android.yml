@@ -116,9 +116,12 @@ jobs:
 
       - name: Build the debug APK
         run: |
-          bun package/src/mobile/cli.ts build --target=android --apk \
+          if ! bun package/src/mobile/cli.ts build --target=android --apk \
             --root="$ANDROID_CI_SAMPLE" --out="$RUNNER_TEMP/apk" --json \
-            > "$RUNNER_TEMP/apk.json"
+            > "$RUNNER_TEMP/apk.json"; then
+            cat "$RUNNER_TEMP/apk.json" || true
+            exit 1
+          fi
           cat "$RUNNER_TEMP/apk.json"
 
       - name: Check the APK

@@ -19,7 +19,7 @@ test("acceptance rejects a stale channel or mismatched toolchain instead of test
 });
 
 test("app report must prove every check and belong to this launch", () => {
-	const report = { token: "this-launch", ok: true, runtime: "bun", runtimeVersion: "1.4.4", checks: requiredChecks };
+	const report = { token: "this-launch", ok: true, runtime: "bun", runtimeVersion: "1.5.0", checks: requiredChecks };
 	validateReport(report, "this-launch");
 	assert.throws(() => validateReport(report, "another-launch"));
 	assert.throws(() => validateReport({ ...report, ok: false, error: "SQL failed" }, "this-launch"), /SQL failed/);

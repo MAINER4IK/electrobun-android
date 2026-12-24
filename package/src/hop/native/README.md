@@ -72,7 +72,7 @@ export HUTCH_BIN=/absolute/path/to/hutch/zig-out/bin
 
 The last line gives the app path. Run its `Contents/MacOS/launcher --smoke`
 for the end-to-end check. The fixture uses a private copy of the cached
-macOS ARM64 2.0.8-beta.17 devkit and Bun 1.4.4 for Hutch build helpers.
+macOS ARM64 2.0.8-beta.17 devkit and Bun 1.5.0 for Hutch build helpers.
 The script adds the new launcher, runner and native libraries only in that
 copy. Each invocation creates a fresh project under WORK. Use a local APFS
 volume for the clone operations. No release credentials are needed.

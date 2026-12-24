@@ -87,8 +87,8 @@ for (const damage of ['missing-completion', 'wrong-version', 'corrupt-library'])
 test('unfinished installs and non-toolchain state are never saved', () => fixture(root => {
   const cold = setup(root, 'cold');
   const incomplete = install(cold.options); rmSync(join(incomplete, '.hutch-toolchain'));
-  const bun = join(cold.options.hutchHome, 'toolchains/bun/1.4.4', platform);
-  mkdirSync(bun, { recursive: true }); writeFileSync(join(bun, '.hutch-toolchain'), '1.4.4');
+  const bun = join(cold.options.hutchHome, 'toolchains/bun/1.5.0', platform);
+  mkdirSync(bun, { recursive: true }); writeFileSync(join(bun, '.hutch-toolchain'), '1.5.0');
   cold.cache.save();
   assert.deepEqual(cold.cache.report.save.map(({ kind, status }) => ({ kind, status })), [{ kind: 'zig', status: 'miss' }]);
 }));

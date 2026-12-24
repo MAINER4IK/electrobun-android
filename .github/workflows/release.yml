@@ -949,8 +949,124 @@ jobs:
           path: ${{ runner.temp }}/electrobun-namespace-cache/
           if-no-files-found: ignore
 
+  android:
+    name: Android release bundles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', github.event.inputs.tag) || github.ref }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.5.0'
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0 platform-tools'
+
+      - name: Install the Kotlin compiler
+        run: |
+          curl --fail --location --silent --show-error \
+            --output "$RUNNER_TEMP/kotlin.zip" \
+            "https://github.com/JetBrains/kotlin/releases/download/v2.3.10/kotlin-compiler-2.3.10.zip"
+          unzip -q "$RUNNER_TEMP/kotlin.zip" -d "$RUNNER_TEMP/kotlin"
+          echo "KOTLIN_HOME=$RUNNER_TEMP/kotlin/kotlinc" >> "$GITHUB_ENV"
+
+      - name: Install Gradle
+        run: |
+          curl --fail --location --silent --show-error \
+            --output "$RUNNER_TEMP/gradle.zip" \
+            "https://services.gradle.org/distributions/gradle-8.11.1-bin.zip"
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP/gradle"
+          echo "GRADLE_HOME=$RUNNER_TEMP/gradle/gradle-8.11.1" >> "$GITHUB_ENV"
+
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/notifications
+          key: android-gradle-${{ runner.os }}-8.11.1-v1
+          restore-keys: |
+            android-gradle-${{ runner.os }}-
+
+      - uses: ./.github/actions/android-ci-sample
+
+      - name: Install package dependencies
+        working-directory: package
+        run: bun install
+
+      - name: Generate the preload payload
+        working-directory: package
+        run: bun src/preload/build.ts
+
+      - name: Build the debug APK
+        run: |
+          if ! bun package/src/mobile/cli.ts build --target=android --apk \
+            --root="$ANDROID_CI_SAMPLE" --out="$RUNNER_TEMP/apk" --json \
+            > "$RUNNER_TEMP/apk.json"; then
+            cat "$RUNNER_TEMP/apk.json" || true
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/apk.json"
+          node -e '
+            const result = require(process.argv[1]);
+            if (!result.ok) throw new Error("build reported failure");
+            if (!result.validated) throw new Error("artifact did not pass validation");
+            if (result.mode !== "debug") throw new Error("expected a debug build, got " + result.mode);
+            if (result.signing !== "debug") throw new Error("expected debug signing, got " + result.signing);
+            if (!String(result.artifact).endsWith(".apk")) throw new Error("unexpected artifact: " + result.artifact);
+          ' "$RUNNER_TEMP/apk.json"
+
+      - name: Build the release AAB
+        run: |
+          if ! bun package/src/mobile/cli.ts build --target=android --mode=release \
+            --aab --backend=gradle --root="$ANDROID_CI_SAMPLE" \
+            --out="$RUNNER_TEMP/aab" --json > "$RUNNER_TEMP/aab.json"; then
+            cat "$RUNNER_TEMP/aab.json" || true
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/aab.json"
+          node -e '
+            const result = require(process.argv[1]);
+            if (!result.ok) throw new Error("build reported failure");
+            if (!result.validated) throw new Error("artifact did not pass validation");
+            if (result.mode !== "release") throw new Error("expected a release build, got " + result.mode);
+            if (result.signing !== "unsigned") throw new Error("expected an unsigned bundle, got " + result.signing);
+            if (!String(result.artifact).endsWith(".aab")) throw new Error("unexpected artifact: " + result.artifact);
+            if (!result.warnings.some((warning) => /unsigned/.test(warning))) {
+              throw new Error("expected an unsigned-bundle warning");
+            }
+          ' "$RUNNER_TEMP/aab.json"
+
+      - name: Stage Android release assets
+        run: |
+          mkdir -p "$RUNNER_TEMP/android-assets"
+          cp "$RUNNER_TEMP/apk/"*.apk "$RUNNER_TEMP/android-assets/electrobun-android-debug.apk"
+          cp "$RUNNER_TEMP/aab/"*.aab "$RUNNER_TEMP/android-assets/electrobun-android-release.aab"
+          ls -lh "$RUNNER_TEMP/android-assets"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: electrobun-android
+          path: ${{ runner.temp }}/android-assets/*
+          if-no-files-found: error
+
   release:
-    needs: [managed-services, build, test-vm, ui-core, warren]
+    needs: [managed-services, build, test-vm, ui-core, warren, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -1137,6 +1253,8 @@ jobs:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
           files: |
             artifacts/**/*.tar.gz
+            artifacts/**/*.apk
+            artifacts/**/*.aab
             artifacts/electrobun-artifacts.json
             artifacts/hutch/hutch-artifacts.json
           generate_release_notes: true

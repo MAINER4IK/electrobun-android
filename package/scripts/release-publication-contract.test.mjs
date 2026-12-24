@@ -51,7 +51,7 @@ function validatePublicationContract(source) {
 		"workflow permissions must default to read-only contents",
 	);
 	const checkoutSteps = stepsUsingPattern(source, /^actions\/checkout@/);
-	assert.equal(checkoutSteps.length, 7, "every release job checkout is audited");
+	assert.equal(checkoutSteps.length, 8, "every release job checkout is audited");
 	for (const checkout of checkoutSteps) {
 		assert.match(checkout, /^      - uses: actions\/checkout@\S+$/m);
 		assert.match(
@@ -644,6 +644,7 @@ function validateReleaseTestGates(source) {
 	assert.ok(dependencies(release).includes("test-vm"), "publication must wait for VM tests");
 	assert.ok(dependencies(release).includes("ui-core"), "publication must wait for UI engine tests");
 	assert.ok(dependencies(release).includes("warren"), "publication must wait for Warren DOM and browser tests");
+	assert.ok(dependencies(release).includes("android"), "publication must wait for Android APK and AAB builds");
 	assert.ok(dependencies(smoke).includes("npm-publish"), "desktop smoke must wait for npm");
 	assert.ok(dependencies(smoke).includes("publish-templates"), "desktop smoke must wait for templates");
 	assert.match(vm, /uses: \.\/\.github\/workflows\/test-vm\.yml/);
@@ -706,10 +707,11 @@ test("the reusable Warren gate runs DOM and browser regressions on the requested
 
 test("test gate contract rejects early publication or premature desktop smoke", () => {
 	for (const [before, after] of [
-		["needs: [managed-services, build, test-vm, ui-core, warren]", "needs: [build, test-vm, ui-core, warren]"],
-		["needs: [managed-services, build, test-vm, ui-core, warren]", "needs: [managed-services, build, ui-core, warren]"],
-		["needs: [managed-services, build, test-vm, ui-core, warren]", "needs: [managed-services, build, test-vm, warren]"],
-		["needs: [managed-services, build, test-vm, ui-core, warren]", "needs: [managed-services, build, test-vm, ui-core]"],
+		["needs: [managed-services, build, test-vm, ui-core, warren, android]", "needs: [build, test-vm, ui-core, warren, android]"],
+		["needs: [managed-services, build, test-vm, ui-core, warren, android]", "needs: [managed-services, build, ui-core, warren, android]"],
+		["needs: [managed-services, build, test-vm, ui-core, warren, android]", "needs: [managed-services, build, test-vm, warren, android]"],
+		["needs: [managed-services, build, test-vm, ui-core, warren, android]", "needs: [managed-services, build, test-vm, ui-core, android]"],
+		["needs: [managed-services, build, test-vm, ui-core, warren, android]", "needs: [managed-services, build, test-vm, ui-core, warren]"],
 		["  build:\n    needs: [managed-services]", "  build:"],
 		["  test-vm:\n    needs: [managed-services]", "  test-vm:"],
 		["run: hutch run test:managed-services", "run: hutch --version"],

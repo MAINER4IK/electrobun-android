@@ -12,8 +12,6 @@ name: Android
 # RMX3472 (Android 16); the GitHub-hosted jobs themselves have not run yet.
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
     inputs:
       device:

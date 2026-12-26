@@ -527,7 +527,7 @@ function resolveAndroidBunConfig(input: {
 			"missing-toolchain",
 			`No Bun Android ${defaultAbi ?? "arm64-v8a"} binary at ${binary}`,
 			[
-				`Download https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/${asset}`,
+				`Download https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/${asset}`,
 				`Unzip it and place \`bun\` at ${runtimeDir}/bun, or point build.android.bun.binary (or ELECTROBUN_BUN_ANDROID) at the \`bun\` file.`,
 				...(defaultAbi === "x86_64"
 					? ["For older x86_64 CPUs use bun-linux-x64-android-baseline.zip instead."]

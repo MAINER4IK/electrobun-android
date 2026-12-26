@@ -17,7 +17,7 @@ build exactly as before.
 <Aside type="caution" title="What has been verified">
 - **Android** was built end to end with the bundled toolchain on Windows and
   installed on a physical Realme RMX3472 (Android 16, arm64). The APK starts the
-  app's main process on Bun v1.4.5 (`bun-linux-aarch64-android`), loads the
+  app's main process on Bun v1.5.0 (`bun-linux-aarch64-android`), loads the
   bundled view in the system WebView, and answers `demo.runtime` through
   WebView → Kotlin host → Bun → WebView. See [Android runtime](#android-runtime-bun-main-process).
 - `android dev` was exercised on that device: the loopback server and `adb
@@ -215,7 +215,7 @@ For `arm64-v8a`:
 
 ```bash
 curl -L -o bun-android.zip \
-  https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-aarch64-android.zip
+  https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-aarch64-android.zip
 unzip bun-android.zip
 mkdir -p build/mobile/runtime/arm64-v8a
 cp bun-linux-aarch64-android/bun build/mobile/runtime/arm64-v8a/bun
@@ -227,7 +227,7 @@ x86_64 CPUs without newer ISA extensions):
 
 ```bash
 curl -L -o bun-android-x64.zip \
-  https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64-android.zip
+  https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64-android.zip
 unzip bun-android-x64.zip
 mkdir -p build/mobile/runtime/x86_64
 cp bun-linux-x64-android/bun build/mobile/runtime/x86_64/bun

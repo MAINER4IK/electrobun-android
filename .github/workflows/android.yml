@@ -19,13 +19,13 @@ on:
         type: boolean
         default: false
 
+# CI exercises Bun; Cottontail remains available in shipped artifacts.
 env:
-  BUN_VERSION: '1.4.4'
-  KOTLIN_VERSION: '2.3.10'
-  GRADLE_VERSION: '8.11.1'
-  # CI exercises Bun; Cottontail remains available in shipped artifacts.
   ELECTROBUN_CI_EXCLUDE_COTTONTAIL: '1'
   HUTCH_RUNTIME: bun
+  BUN_VERSION: '1.5.0'
+  KOTLIN_VERSION: '2.3.10'
+  GRADLE_VERSION: '8.11.1'
 
 permissions:
   contents: read
@@ -114,9 +114,12 @@ jobs:
 
       - name: Build the debug APK
         run: |
-          bun package/src/mobile/cli.ts build --target=android --apk \
+          if ! bun package/src/mobile/cli.ts build --target=android --apk \
             --root="$ANDROID_CI_SAMPLE" --out="$RUNNER_TEMP/apk" --json \
-            > "$RUNNER_TEMP/apk.json"
+            > "$RUNNER_TEMP/apk.json"; then
+            cat "$RUNNER_TEMP/apk.json" || true
+            exit 1
+          fi
           cat "$RUNNER_TEMP/apk.json"
 
       - name: Check the APK
@@ -130,7 +133,7 @@ jobs:
             if (!String(result.artifact).endsWith(".apk")) throw new Error("unexpected artifact: " + result.artifact);
           ' "$RUNNER_TEMP/apk.json"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: android-debug-apk
           path: ${{ runner.temp }}/apk/*.apk
@@ -174,7 +177,7 @@ jobs:
           echo "GRADLE_HOME=$RUNNER_TEMP/gradle/gradle-${GRADLE_VERSION}" >> "$GITHUB_ENV"
 
       - name: Cache Gradle dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.gradle/caches
@@ -215,7 +218,7 @@ jobs:
             }
           ' "$RUNNER_TEMP/aab.json"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: android-release-aab
           path: ${{ runner.temp }}/aab/*.aab

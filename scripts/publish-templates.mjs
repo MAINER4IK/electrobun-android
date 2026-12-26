@@ -8,7 +8,6 @@ import {
 	existsSync,
 	mkdirSync,
 	readFileSync,
-	readdirSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -18,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 import { parseStrictSemVer } from "../package/src/shared/strict-semver.js";
 import { systemTarBinary } from "../package/scripts/windows-tar.mjs";
+import { desktopTemplateIds } from "../templates/desktop-catalog.mjs";
 
 export const TEMPLATE_SCHEMA = 1;
 export const TEMPLATE_BUCKET = "electrobun-artifacts";
@@ -227,6 +227,12 @@ function titleFromId(id) {
 }
 
 export function templateMetadata(templateId, manifest = {}) {
+	if (templateId === "rust-bvh") {
+		return {
+			name: "BVH Ray Inspector · Rust",
+			description: "Trace four rays on desktop and inspect hit distances and barycentric coordinates.",
+		};
+	}
 	const name = titleFromId(templateId);
 	const descriptions = new Map([
 		[
@@ -279,6 +285,28 @@ function stageTemplate({ templateId, version, stageRoot, archiveRoot }) {
 	const destination = join(stageRoot, templateId);
 	mkdirSync(destination, { recursive: true });
 	copyTrackedTemplate(templateId, destination);
+	if (templateId === "spark-bvh" || templateId === "rust-bvh") {
+		// Ship the very same native bridge used by the Spark runner.
+		const ray = join(destination, "ray");
+		mkdirSync(ray, { recursive: true });
+		const files = ["compile.py"];
+		if (templateId === "rust-bvh") {
+			files.push("metal.mm", "thunder_ray.h", "query.wgsl", "bvh.cpp", "bvh.h",
+				"batch_metal.h", "batch_vk.h", "batch_d3d12.h", "batch.metal.inc",
+                "batch.spv.inc", "batch.hlsl.inc", "batch.wgsl", "traversal.wgsl", "generate.py");
+			const icons = "kitchen/icon.iconset";
+			mkdirSync(join(destination, "icon.iconset"));
+			for (const image of execFileSync("git", ["ls-files", icons], {
+				cwd: repositoryRoot,
+				encoding: "utf8",
+			}).split("\n").filter(file => file.endsWith(".png"))) {
+				copyFileSync(join(repositoryRoot, image), join(destination, "icon.iconset", basename(image)));
+			}
+		}
+		for (const file of files) {
+			copyFileSync(join(repositoryRoot, "package/src/hop/native/ray", file), join(ray, file));
+		}
+	}
 
 	const manifestPath = join(destination, "package.json");
 	const manifest = existsSync(manifestPath)
@@ -336,17 +364,6 @@ function stageTemplate({ templateId, version, stageRoot, archiveRoot }) {
 export function compareTemplates(a, b) {
 	const rank = (id) => id === "spark-hello-world" ? 0 : id.startsWith("spark-") ? 1 : 2;
 	return rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0);
-}
-
-function templateIds() {
-	return readdirSync(templatesRoot, { withFileTypes: true })
-		.filter(
-			(entry) =>
-				entry.isDirectory() &&
-				existsSync(join(templatesRoot, entry.name, "electrobun.config.ts")),
-		)
-		.map((entry) => entry.name)
-		.sort(compareTemplates);
 }
 
 function awsEncode(value) {
@@ -447,7 +464,7 @@ export async function publishTemplates({ dryRun = false, channel: requestedChann
 	mkdirSync(stageRoot, { recursive: true });
 	mkdirSync(archiveRoot, { recursive: true });
 
-	const staged = templateIds().map((templateId) =>
+	const staged = desktopTemplateIds(templatesRoot).sort(compareTemplates).map((templateId) =>
 		stageTemplate({ templateId, version, stageRoot, archiveRoot }),
 	);
 	if (staged.length === 0) fail("no templates were found");

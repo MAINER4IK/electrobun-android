@@ -8,6 +8,8 @@ import {
 const matrixVariant = readKitchenVariant(process.env);
 const mainProcess = matrixVariant?.mainProcess ?? "bun";
 const defaultRenderer = matrixVariant?.renderer ?? "native";
+const macSigning = Boolean(process.env.ELECTROBUN_DEVELOPER_ID);
+const macNotarize = macSigning && Boolean(process.env.ELECTROBUN_APPLEID && process.env.ELECTROBUN_APPLEIDPASS && process.env.ELECTROBUN_TEAMID);
 const bundleCEF = matrixVariant ? defaultRenderer === "cef" : true;
 const variantKey = matrixVariant ? kitchenVariantKey(matrixVariant) : null;
 const appName = variantKey
@@ -21,7 +23,7 @@ export default {
 	app: {
 		name: appName,
 		identifier: appIdentifier,
-		version: "2.0.9-beta.36",
+		version: "2.0.9-beta.52",
 		urlSchemes: ["electrobun-playground"],
 	},
 	runtime: {
@@ -198,8 +200,8 @@ export default {
 				"views/playgrounds/fullsize-frame-repro/index.html",
 		},
 		mac: {
-			codesign: true,
-			notarize: true,
+			codesign: macSigning,
+			notarize: macNotarize,
 			bundleCEF,
 			defaultRenderer,
 			bundleWGPU: true,

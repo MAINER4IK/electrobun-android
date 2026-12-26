@@ -9,7 +9,7 @@ with `persist:` requests a persistent profile. `Session.defaultSession()`
 uses `persist:default`. Use a distinct profile when two windows need separate
 sign-ins.
 
-```ts
+```ts sdk=spark
 import { Session, text } from "electrobun"
 
 const account = Session.fromPartition("persist:work")
@@ -58,5 +58,5 @@ them out of logs and page messages. These operations affect the app's native
 webview profile. They do not configure the separate Spark HTTP client.
 
 Spark OS does not expose Dash's browser profile. `Session.available()`
-returns false there and requests return zero. Remix OS rejects the session
+returns false there and requests return zero. Spark Playground rejects the session
 imports.

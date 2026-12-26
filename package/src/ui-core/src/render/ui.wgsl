@@ -198,7 +198,20 @@ fn fs_main(in: VOut) -> @location(0) vec4f {
       let d = sdRoundRect(lp, p.rect, p.radii) * s;
       let c = clamp(0.5 - d, 0.0, 1.0);
       let uv = p.uv.xy + (lp - p.rect.xy) / p.rect.zw * p.uv.zw;
-      color = textureSampleLevel(tex, samp, uv, 0.0) * p.params.x * c;
+      let folded = p.params.w > 0.0;
+      let alpha = select(p.params.x, p.params.z, folded);
+      if (p.params.y > 0.5) {
+        let size = vec2i(textureDimensions(tex));
+        let xy = clamp(vec2i(uv * vec2f(size)), vec2i(0), size - vec2i(1));
+        color = textureLoad(tex, xy, 0) * alpha * c;
+      } else {
+        color = textureSampleLevel(tex, samp, uv, 0.0) * alpha * c;
+      }
+      if (folded) {
+        // Match storing the coverage-adjusted image in an 8-bit layer
+        // before applying the group's opacity, without a temporary texture.
+        return unpack4x8unorm(pack4x8unorm(color * cov)) * p.params.w;
+      }
     }
     default: { // layer composite (device-space sampling)
       let uv = dp / u.viewport.xy;
@@ -221,6 +234,13 @@ fn fs_main(in: VOut) -> @location(0) vec4f {
 // ---------------------------------------------------------------------------
 // Fullscreen passes: blur and blit
 // ---------------------------------------------------------------------------
+
+struct BackdropU {
+  bounds: vec4f,
+  kernel: vec4f, // step x,y, center weight, pair count
+  pairs: array<vec4f,12>,
+};
+@group(0) @binding(0) var<uniform> backdrop: BackdropU;
 
 struct BlurU {
   p: vec4f, // sigma, horizontal, w, h
@@ -268,4 +288,22 @@ fn fs_blur(in: FOut) -> @location(0) vec4f {
 fn fs_blit(in: FOut) -> @location(0) vec4f {
   let size = vec2f(textureDimensions(src, 0));
   return textureSampleLevel(src, src_samp, in.pos.xy / size, 0.0);
+}
+
+// A rectangular backdrop is composited before its siblings. Adjacent taps
+// share a linear-filtered sample. Clamp to this panel's own texel centers so
+// a translated region never reads another surface on a shared canvas.
+@fragment
+fn fs_backdrop(in: FOut) -> @location(0) vec4f {
+  let uv = in.pos.xy / vec2f(textureDimensions(src, 0));
+  var color = textureSampleLevel(src, src_samp, uv, 0.0) * backdrop.kernel.z;
+  let lo = backdrop.bounds.xy;
+  let hi = backdrop.bounds.zw;
+  for (var i = 0u; i < u32(backdrop.kernel.w); i++) {
+    let pair = backdrop.pairs[i];
+    let delta = backdrop.kernel.xy * pair.x;
+    color += (textureSampleLevel(src, src_samp, clamp(uv - delta, lo, hi), 0.0)
+            + textureSampleLevel(src, src_samp, clamp(uv + delta, lo, hi), 0.0)) * pair.y;
+  }
+  return color;
 }

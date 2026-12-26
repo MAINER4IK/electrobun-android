@@ -13,7 +13,7 @@ This example expects a WebSocket server at `ws://127.0.0.1:8080/echo`.
 Add `<p>{status}</p>` to your view. The app sends a message after the
 handshake and displays the first reply.
 
-```ts
+```ts sdk=spark
 import {
   window, text, socketConnect, socketSend, socketClose, socketText, SocketEvent,
 } from "electrobun"
@@ -68,4 +68,4 @@ It does not share webview cookies or negotiate extensions or subprotocols.
 
 In Spark OS, `socketConnect` returns zero. Browser WebSockets cannot reliably
 exclude browser credentials. Test live connections in a native build.
-Remix OS rejects socket imports.
+Spark Playground rejects socket imports.

@@ -5,6 +5,7 @@
 #include "indexed.h"
 #include "scene_input.h"
 #include "applications.mm"
+#include "ray/metal.mm"
 
 // Cookie and website-data APIs pump the main run loop while awaiting
 // WebKit. A dispatch_main callback would prevent that nested run loop
@@ -16,35 +17,7 @@ extern "C" void sparkScheduleSession(void (*callback)(void *)) {
     [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSDefaultRunLoopMode];
 }
 
-static CALayer *bitmapLayer(CAMetalLayer *parent) {
-    CALayer *bitmap = [CALayer layer];
-    bitmap.frame = parent.bounds;
-    bitmap.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
-    [parent addSublayer:bitmap];
-    return bitmap;
-}
-
-static bool presentBitmap(CALayer *bitmap, unsigned w, unsigned h, const void *rgba) {
-    // Core Animation can retain the frame beyond the lifetime of the Zig image.
-    auto data = CFDataCreate(nullptr, (const UInt8 *)rgba, size_t(w)*h*4);
-    if (!data) return false;
-    auto provider = CGDataProviderCreateWithCFData(data);
-    CFRelease(data);
-    if (!provider) return false;
-    auto space = CGColorSpaceCreateDeviceRGB();
-    auto image = CGImageCreate(w, h, 8, 32, w*4, space,
-        kCGBitmapByteOrder32Big | (CGBitmapInfo)kCGImageAlphaPremultipliedLast,
-        provider, nullptr, false, kCGRenderingIntentDefault);
-    CGColorSpaceRelease(space);
-    CGDataProviderRelease(provider);
-    if (!image) return false;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    bitmap.contents = (__bridge id)image;
-    [CATransaction commit];
-    CGImageRelease(image);
-    return true;
-}
+#include "component_metal.h"
 
 static unsigned uiFrames;
 
@@ -160,6 +133,28 @@ static bool drawIndexed(id<MTLRenderCommandEncoder> enc) {
 }
 
 extern "C" bool thunderFrame(unsigned,float,float,float,float,int32_t);
+
+// Copy the shader's triangle output entirely on-device. Snapshot at submit
+// so the next dispatch (or dispose) can't race an in-flight scene draw.
+extern "C" int thunderRayPresent(ThunderRayScene *s, uint32_t count) {
+    if (!s || currentSlot >= sceneSlots || !count || count > 98304 || count%3 ||
+        count*28 > s->storage.length) return 0;
+    auto &state = metalScene();
+    if (state.sceneBitmap || state.layer.device != s->device) return 0;
+    auto output = [s->device newBufferWithLength:count*28 options:MTLResourceStorageModePrivate];
+    auto cmd = [s->queue commandBuffer];
+    if (!output || !cmd) return 0;
+    auto blit = [cmd blitCommandEncoder];
+    if (!blit) return 0;
+    [blit copyFromBuffer:s->storage sourceOffset:0 toBuffer:output destinationOffset:0 size:count*28];
+    [blit endEncoding];
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    if (cmd.status != MTLCommandBufferStatusCompleted) return 0;
+    state.vertices = output;
+    state.count = count;
+    return 1;
+}
 
 extern "C" bool thunderUpload(const void *data, uint32_t n) {
     auto &state = metalScene();

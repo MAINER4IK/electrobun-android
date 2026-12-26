@@ -96,6 +96,7 @@ beforeAll(() => {
 	copyApiDirectory("config", join(stagedFacadeRoot, "dist/api/config"));
 	copyApiDirectory("mobile", join(stagedFacadeRoot, "dist/api/mobile"));
 	copyApiDirectory("preload", join(stagedFacadeRoot, "dist/api/preload"));
+	copyApiDirectory("mobile", join(stagedFacadeRoot, "dist/api/mobile"));
 
 	const generatedPreload = join(
 		stagedFacadeRoot,

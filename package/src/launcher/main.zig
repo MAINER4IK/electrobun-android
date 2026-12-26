@@ -435,8 +435,30 @@ pub fn main(init: std.process.Init) !void {
             const main_binary_path = try std.fs.path.join(arena_alloc, &.{ exe_dir, main_binary_name });
             command = &[_][]const u8{main_binary_path};
         },
+        .bun_executable, .bun_aot_file => {
+            const runtime = try std.fs.path.join(arena_alloc, &.{ exe_dir, if (builtin.os.tag == .windows) "bun.exe" else "bun" });
+            if (main_process == .bun_aot_file) {
+                const program = try std.fs.path.join(arena_alloc, &.{ exe_dir, "..", "Resources", "main.aot" });
+                command = &[_][]const u8{ runtime, "--aot-program-file", program };
+            } else {
+                command = &[_][]const u8{runtime};
+            }
+        },
         .bun, .cottontail, .spark, .hop => {
-            const main_script = try std.fs.path.join(arena_alloc, &.{ exe_dir, "..", "Resources", if (main_process == .spark or main_process == .hop) "main.wasm" else "main.js" });
+            const main_script = script: {
+                const spark = main_process == .spark or main_process == .hop;
+                if (spark) {
+                    const lib = try std.fs.path.join(arena_alloc, &.{ exe_dir, switch (builtin.os.tag) {
+                        .windows => "spark-guest.dll",
+                        .macos => "spark-guest.dylib",
+                        else => "spark-guest.so",
+                    } });
+                    if (std.Io.Dir.accessAbsolute(io, lib, .{})) |_| {
+                        break :script lib;
+                    } else |err| if (err != error.FileNotFound) return err;
+                }
+                break :script try std.fs.path.join(arena_alloc, &.{ exe_dir, "..", "Resources", if (spark) "main.wasm" else "main.js" });
+            };
             const runtime_name = switch (main_process) {
                 .spark => if (builtin.os.tag == .windows) "spark.exe" else "spark",
                 .hop => if (builtin.os.tag == .windows) "hop.exe" else "hop",

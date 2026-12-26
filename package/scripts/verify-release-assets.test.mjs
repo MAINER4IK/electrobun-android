@@ -134,6 +134,39 @@ test("accepts a complete release that is self-consistent with both indexes", asy
 	}
 });
 
+test("accepts indexed Android APK and AAB release assets", async () => {
+	const value = fixture();
+	try {
+		const write = (name, contents) => {
+			const bytes = Buffer.from(contents);
+			writeFileSync(join(value.root, name), bytes);
+			return {
+				url: `${releaseUrl}/${name}`,
+				size: bytes.length,
+				sha256: createHash("sha256").update(bytes).digest("hex"),
+			};
+		};
+		updateIndex(value.root, "electrobun-artifacts.json", (index) => {
+			index.android = {
+				apk: write("electrobun-android-debug.apk", "apk"),
+				aab: write("electrobun-android-release.aab", "aab"),
+			};
+		});
+		const names = await verifyReleaseAssets(value);
+		assert.equal(names.length, 19);
+		assert.ok(names.includes("electrobun-android-debug.apk"));
+		assert.ok(names.includes("electrobun-android-release.aab"));
+		rmSync(join(value.root, "electrobun-android-release.aab"), { force: true });
+		await assert.rejects(verifyReleaseAssets(value), /asset set differs/);
+		updateIndex(value.root, "electrobun-artifacts.json", (index) => {
+			index.android = { apk: index.android.apk };
+		});
+		await assert.rejects(verifyReleaseAssets(value), /android keys .* do not match/);
+	} finally {
+		rmSync(value.root, { recursive: true, force: true });
+	}
+});
+
 test("rejects partial, unexpected, and hash-mismatched release assets", async () => {
 	for (const mutate of [
 		({ root }) =>

@@ -1,6 +1,6 @@
 {
 	"name": "electrobun",
-	"version": "2.0.9-beta.36",
+	"version": "2.0.9-beta.52",
 	"private": true,
 	"description": "Build ultra fast, tiny, and cross-platform desktop apps with Typescript.",
 	"license": "MIT",
@@ -79,7 +79,7 @@
 		"typescript": "^5.9.3"
 	},
 	"dependencies": {
-		"@types/bun": "^1.4.0",
+		"@types/bun": "^1.5.0",
 		"png-to-ico": "^2.1.8",
 		"rcedit": "^4.0.1"
 	}

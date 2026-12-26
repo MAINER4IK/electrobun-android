@@ -101,6 +101,34 @@ test("indexes exact-version core and optional CEF assets by devkit target", () =
 	}
 });
 
+test("indexes Android debug APK and release AAB together", () => {
+	const root = fixture();
+	try {
+		const apk = "apk-bytes";
+		const aab = "aab-bytes";
+		writeFileSync(join(root, "electrobun-android-debug.apk"), apk);
+		writeFileSync(join(root, "electrobun-android-release.aab"), aab);
+		const index = create(root);
+		const url = `https://github.com/blackboardsh/electrobun/releases/download/v${version}`;
+		assert.deepEqual(index.android, {
+			apk: {
+				url: `${url}/electrobun-android-debug.apk`,
+				size: apk.length,
+				sha256: createHash("sha256").update(apk).digest("hex"),
+			},
+			aab: {
+				url: `${url}/electrobun-android-release.aab`,
+				size: aab.length,
+				sha256: createHash("sha256").update(aab).digest("hex"),
+			},
+		});
+		rmSync(join(root, "electrobun-android-release.aab"));
+		assert.throws(() => create(root), /requires both the debug APK and release AAB/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test("indexes the Windows ARM64 devkit and rejects x64 contents under its name", () => {
 	const root = mkdtempSync(join(tmpdir(), "electrobun-arm64-index-"));
 	const options = { artifactRoot: root, repository: "blackboardsh/electrobun", tag: `v${version}`, version, expectedPlatforms: ["windows-arm64"] };

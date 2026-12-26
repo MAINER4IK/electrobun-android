@@ -3,7 +3,7 @@ import { IS_ANDROID } from "../../../shared/platform";
 import type { WindowsWebView2Permission } from "../../../config/windowsPermissions";
 
 export type BuildConfigType = {
-	mainProcess?: "spark" | "hop" | "bun" | "cottontail" | "zig" | "rust" | "go" | "odin";
+	mainProcess?: "spark" | "hop" | "bun" | "bun_executable" | "bun_aot_file" | "cottontail" | "zig" | "rust" | "go" | "odin";
 	defaultRenderer: "native" | "cef";
 	availableRenderers: ("native" | "cef")[];
 	buildEnvironment?: RuntimeBuildChannel;

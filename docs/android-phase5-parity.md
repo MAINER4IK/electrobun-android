@@ -87,7 +87,7 @@ flowchart LR
 | Desktop regression | 635 pass, 12 skip, 0 fail из 647. Первый запуск в песочнице дал 633 pass и две ошибки среды (без MSVC и с отказом создания symlink), затем полный повтор с MSVC прошёл. Из 12 skip часть зависит от Linux или телефона. macOS runtime и Linux runtime не запускались |
 | Lab | 14 pass, 0 fail |
 | Tauri | Rust ARM64 check и сборка shared library прошли после pin совместимых runtime. Gradle завершился ошибкой загрузки Kotlin compiler и Gson из Maven Central при TLS handshake. APK и runtime-прогон Tauri отсутствуют |
-| Физическое устройство | ARM64 RMX3472, Bun 1.4.5. Шесть автоматических проверок прошли. После исправления cookie прошли Secure-cookie и clipboard text/PNG. Проверены отмена и чтение файла из picker через app cache. Разрешение на уведомления получено через системный диалог, два уведомления с hash-коллизией получили отдельные записи в Android. Получение tap payload на cold/warm start не подтверждено. Зафиксирован background → resume. Метрики единичные и включают WebView ↔ Bun round-trip |
+| Физическое устройство | ARM64 RMX3472, Bun 1.5.0. Шесть автоматических проверок прошли. После исправления cookie прошли Secure-cookie и clipboard text/PNG. Проверены отмена и чтение файла из picker через app cache. Разрешение на уведомления получено через системный диалог, два уведомления с hash-коллизией получили отдельные записи в Android. Получение tap payload на cold/warm start не подтверждено. Зафиксирован background → resume. Метрики единичные и включают WebView ↔ Bun round-trip |
 
 | Сценарий | Windows WebView2 | Android RMX3472 после исправления |
 |---|---:|---:|

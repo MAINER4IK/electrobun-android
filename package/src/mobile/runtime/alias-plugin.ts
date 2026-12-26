@@ -1,8 +1,8 @@
 /**
  * Exact-specifier remapping for `Bun.build`.
  *
- * Bun 1.4.4 (the runtime bundled with this repo) does not accept the `alias`
- * build option, so mobile builds remap imports with a resolver plugin instead.
+ * Older Bun 1.4.x builds did not accept the `alias` build option, so mobile
+ * builds remap imports with a resolver plugin instead.
  * Keys are matched against the import specifier exactly.
  */
 export function aliasPlugin(aliases: Record<string, string>): Bun.BunPlugin {

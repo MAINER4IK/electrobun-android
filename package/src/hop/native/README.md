@@ -48,7 +48,11 @@ still reject browser downloads without Developer ID signing and notarization.
 With the package vendor Zig toolchain, Node, Python, Git and naga-cli installed, run
 `npm ci --prefix ../../browser/hop` then `python3 build-target.py --stage-devkit /path/to/devkit`.
 Use an existing target devkit containing the matching launcher, core and native wrapper.
-The script adds the host compiler and two runners. Hutch selects one per app.
+The script adds the AssemblyScript compiler, the Spark AOT build tools and
+four runners. Hutch chooses a single runner based on Thunder support and
+`build.spark.optimize`. The default `releaseSmall` packages `main.wasm`.
+`releaseFast` compiles a stripped native guest for the chosen OS and
+architecture and omits the original guest WASM from the bundle.
 For Windows builds naga-cli is unnecessary.
 
 The compiler accepts AssemblyScript modules beside or below the entrypoint.
@@ -68,7 +72,7 @@ export HUTCH_BIN=/absolute/path/to/hutch/zig-out/bin
 
 The last line gives the app path. Run its `Contents/MacOS/launcher --smoke`
 for the end-to-end check. The fixture uses a private copy of the cached
-macOS ARM64 2.0.8-beta.17 devkit and Bun 1.4.4 for Hutch build helpers.
+macOS ARM64 2.0.8-beta.17 devkit and Bun 1.5.0 for Hutch build helpers.
 The script adds the new launcher, runner and native libraries only in that
 copy. Each invocation creates a fresh project under WORK. Use a local APFS
 volume for the clone operations. No release credentials are needed.

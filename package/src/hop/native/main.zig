@@ -6,7 +6,13 @@ const loop = @import("loop.zig");
 const std = @import("std");
 const eb = @import("electrobun");
 const ui = @import("electrobun_ui");
-const zw = @import("zwasm");
+const aot = @import("hop_options").aot;
+const zw = if (aot) @import("aot/guest.zig") else @import("zwasm");
+const guest_file = switch (@import("builtin").os.tag) {
+    .windows => "spark-guest.dll",
+    .macos => "spark-guest.dylib",
+    else => "spark-guest.so",
+};
 const Caller = struct { bytes: ?[]u8 };
 
 // Both backends derive their argument types from the same native callback.
@@ -43,6 +49,10 @@ fn Bridge(comptime Context: type, comptime abi: std.builtin.CallingConvention, c
         fn call5(ctx: *Context, p1: P[1].?, p2: P[2].?, p3: P[3].?, p4: P[4].?, p5: P[5].?) callconv(abi) R {
             var c = memory(ctx);
             return callback(&c, p1, p2, p3, p4, p5);
+        }
+        fn call6(ctx: *Context, p1: i32, p2: i32, p3: i32, p4: i32, p5: i32, p6: i32) callconv(abi) R {
+            var c = memory(ctx);
+            return callback(&c, p1, p2, p3, p4, p5, p6);
         }
         fn call8(ctx: *Context, op: i32, slot: i32, ptr: i32, len: i32, x: f32, y: f32, z: f32, w: f32) callconv(abi) R {
             var c = memory(ctx);
@@ -130,6 +140,94 @@ fn encodePass(c: *Caller, op: i32, slot: i32, ptr: i32, len: i32, x: f32, y: f32
 fn gpuInput(_: *Caller, channel: i32) i32 {
     const value = thunderInput(channel);
     return if (channel == 2) @intFromFloat(value) else @bitCast(value);
+}
+
+const Ray = opaque {};
+const BatchScene = opaque {};
+extern fn thunderBVHCreate([*]const u8, u32, [*]const u8, u32) ?*BatchScene;
+extern fn thunderBVHDestroy(*BatchScene) void;
+extern fn thunderBVHInstances(*BatchScene, [*]const u8, u32) c_int;
+extern fn thunderBVHTrace(*BatchScene, [*]u8, u32) c_int;
+extern fn thunderBVHBackend(*BatchScene) c_int;
+const batch_rays = @import("hop_options").thunder;
+var active_batch: ?*BatchScene = null;
+extern fn thunderRayBackend() c_int;
+extern fn thunderRaySupported() c_int;
+extern fn thunderRayCreate([*]const u8, u32, [*]const u8, u32, [*]const u8, u32) ?*Ray;
+extern fn thunderRayDestroy(*Ray) void;
+extern fn thunderRayInstances(*Ray, [*]const u8, u32) c_int;
+extern fn thunderRayPresent(*Ray, u32) c_int;
+extern fn thunderRayDispatch(*Ray, u32) c_int;
+extern fn thunderRayTransfer(*Ray, [*]u8, u32, c_int) c_int;
+
+// This runner owns one guest. Never recycle handles across scene lifetimes.
+const native_rays = @import("builtin").os.tag == .macos and @import("hop_options").thunder;
+var active_ray: ?*Ray = null;
+var ray_generation: i32 = 0;
+fn releaseRay() void {
+    if (native_rays) if (active_ray) |s| thunderRayDestroy(s);
+    if (batch_rays) if (active_batch) |s| thunderBVHDestroy(s);
+    active_batch = null;
+    active_ray = null;
+}
+
+fn rayCreate(c: *Caller, ptr: i32, n: i32, ip: i32, m: i32, source: i32, length: i32) i32 {
+    if (!batch_rays or active_batch != null or active_ray != null or ray_generation == std.math.maxInt(i32)) return 0;
+    if (n < 3 or n > 1048576 or m < 3 or m > 3145728 or length < 0 or length > 1048576) return 0;
+    const xyz = destination(c, ptr, n * 12) orelse return 0;
+    const indices = destination(c, ip, m * 4) orelse return 0;
+
+    if (@intFromPtr(xyz.ptr) % 4 != 0 or @intFromPtr(indices.ptr) % 4 != 0) return 0;
+    if (length == 0) {
+        active_batch = thunderBVHCreate(xyz.ptr, @intCast(n), indices.ptr, @intCast(m)) orelse return 0;
+    } else if (native_rays) {
+        const code = destination(c, source, length) orelse return 0;
+        active_ray = thunderRayCreate(xyz.ptr, @intCast(n), indices.ptr, @intCast(m), code.ptr, @intCast(length)) orelse return 0;
+    } else return 0;
+    ray_generation += 1;
+    return ray_generation;
+}
+
+fn rayCommand(c: *Caller, handle: i32, op: i32, ptr: i32, size: i32) i32 {
+    if (!batch_rays) return 0;
+    if (op == 7) return 1;
+    if (op == 10 and native_rays) return thunderRayBackend();
+    if (op == 0 and native_rays) return thunderRaySupported();
+    if (active_batch) |s| {
+        if (handle != ray_generation or size < 0) return 0;
+        if (op == 1) {
+            releaseRay();
+            return 1;
+        }
+        if (op == 9) return thunderBVHBackend(s);
+        const bytes = destination(c, ptr, size) orelse return 0;
+        if (@intFromPtr(bytes.ptr) % 4 != 0) return 0;
+        return switch (op) {
+            3 => if (@rem(size, 48) == 0) thunderBVHInstances(s, bytes.ptr, @intCast(@divTrunc(size, 48))) else 0,
+            8 => if (@rem(size, 32) == 0) thunderBVHTrace(s, bytes.ptr, @intCast(@divTrunc(size, 32))) else 0,
+            else => 0,
+        };
+    }
+    if (!native_rays) return 0;
+    const s = active_ray orelse return 0;
+    if (handle != ray_generation or size < 0) return 0;
+    if (op == 1) {
+        releaseRay();
+        return 1;
+    }
+    if (op == 6) {
+        if (!accepting_frame or failed or presenter.overlay) return 0;
+        if (thunderRayPresent(s, @intCast(size)) == 0) return 0;
+        accepting_frame = false;
+        return 1;
+    }
+    if (op == 2) return thunderRayDispatch(s, @intCast(size));
+    const buf = destination(c, ptr, size) orelse return 0;
+    return switch (op) {
+        3 => if (@rem(size, 48) == 0 and @intFromPtr(buf.ptr) % 4 == 0) thunderRayInstances(s, buf.ptr, @intCast(@divTrunc(size, 48))) else 0,
+        4, 5 => thunderRayTransfer(s, buf.ptr, @intCast(size), @intFromBool(op == 4)),
+        else => 0,
+    };
 }
 
 fn gpuResource(c: *Caller, kind: i32, ptr: i32, n: i32, ip: i32, m: i32) i32 {
@@ -1042,7 +1140,7 @@ fn begin(_: ?*anyopaque) callconv(.c) void {
 }
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    const launched = args.len > 1 and std.mem.endsWith(u8, args[1], ".wasm");
+    const launched = args.len > 1 and (if (aot) eq(std.fs.path.basename(args[1]), guest_file) else std.mem.endsWith(u8, args[1], ".wasm"));
     const first: usize = if (launched) 2 else 1;
     smoke = args.len > first and eq(args[first], "--smoke");
     kitchen_test = !launched and args.len > first and eq(args[first], "--kitchen-test");
@@ -1055,9 +1153,12 @@ pub fn main(init: std.process.Init) !void {
     rt = Runtime.init(a);
     scope = try rt.scope(0);
     var engine = try zw.Engine.init(a, .{});
-    const module_path = try resource("main.wasm");
+    // Always derive the library path from the trusted executable directory.
+    // Launcher arguments are only checked for consistency.
+    const module_path = if (aot) try std.fs.path.join(a, &.{ paths.exe_dir, guest_file }) else try resource("main.wasm");
     if (launched and !eq(try std.fs.path.resolve(a, &.{args[1]}), try std.fs.path.resolve(a, &.{module_path}))) return error.UnexpectedModule;
-    var mod = try engine.compile(try read("main.wasm"));
+    var mod = try engine.compile(if (aot) module_path else try read("main.wasm"));
+    defer if (aot) mod.deinit();
     var imports = try mod.imports(a);
     defer imports.deinit();
 
@@ -1068,6 +1169,9 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     var linker = zw.Linker.init(&engine);
+    defer releaseRay();
+    try bind(&linker, "hop", "rayCreate", rayCreate);
+    try bind(&linker, "hop", "rayCommand", rayCommand);
     if (@import("hop_options").thunder) {
         try bind(&linker, "hop", "pass", encodePass);
         inline for (.{ .{ "hop", "submit", submit }, .{ "hop", "resource", gpuResource }, .{ "hop", "indexed", indexed }, .{ "hop", "input", gpuInput } }) |spec| {
@@ -1179,6 +1283,7 @@ pub fn main(init: std.process.Init) !void {
         try bind(&linker, spec[0], spec[1], spec[2]);
     }
     guest = try linker.instantiate(&mod, .{ .engine = if (@import("hop_options").jit) .jit else .interp, .max_memory_pages = .{ .limited = 256 }, .fuel = .{ .limited = 50000000 } });
+    defer if (aot) guest.deinit();
     if (smoke) std.debug.print("engine {s}\n", .{@tagName(guest.engine())});
     animated = guest.exportFuncSig("frame") != null;
     const exports = try mod.exports(a);

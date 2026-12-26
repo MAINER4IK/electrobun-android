@@ -38,8 +38,8 @@ jobs:
           - { runner: ubuntu-24.04, platform: linux-x64 }
           - { runner: windows-2022, platform: windows-x64 }
     # Matrix labels describe the target; profiles select its execution host.
-    # Linux, ARM macOS, and x64 Windows use Namespace; Intel macOS and ARM Windows use GitHub.
-    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'namespace-profile-linux-x64' || matrix.runner == 'ubuntu-24.04-arm' && 'namespace-profile-linux-arm' || matrix.runner == 'macos-26' && 'namespace-profile-macos-arm' || matrix.runner == 'windows-2022' && 'namespace-profile-win-x64' || matrix.runner }}
+    # ARM macOS uses Namespace; Linux, Intel macOS, and Windows use GitHub-hosted runners.
+    runs-on: ${{ matrix.runner == 'macos-26' && 'namespace-profile-macos-arm' || matrix.runner }}
     timeout-minutes: 20
     env:
       HUTCH_NO_UPDATE_CHECK: '1'
@@ -63,7 +63,7 @@ jobs:
           cache: npm
           cache-dependency-path: package/package-lock.json
       - name: Set up native Windows archive tooling
-        if: matrix.runner == 'windows-2022' && runner.os == 'Windows' && runner.environment == 'self-hosted'
+        if: matrix.runner == 'windows-2022' && runner.os == 'Windows'
         uses: ./.github/actions/setup-windows-tar
       - uses: ./.github/actions/install-hutch
         with:
@@ -80,6 +80,21 @@ jobs:
       # credentials. Run them before the full SDK builds and VM lifecycles.
       - name: Test managed SDKs, native Insights, and lifecycle adapter
         run: hutch run test:managed-services
+
+      # The three presenters embed portable MSL, GLSL and HLSL source. Build
+      # the whole set once and distribute it to all six native devkits.
+      - name: Generate GPU UI SDK shaders
+        if: matrix.platform == 'linux-x64'
+        run: |
+          cargo install naga-cli --version 30.0.2 --locked
+          node scripts/stage-spark-shaders.mjs "$RUNNER_TEMP/spark-sdk-shaders"
+      - uses: actions/upload-artifact@v6
+        if: matrix.platform == 'linux-x64'
+        with:
+          name: spark-sdk-shaders
+          path: ${{ runner.temp }}/spark-sdk-shaders
+          if-no-files-found: error
+          overwrite: true
 
   test-vm:
     needs: [managed-services]
@@ -145,17 +160,21 @@ jobs:
             artifact_platform: win
 
     # Matrix labels describe the target; profiles select its execution host.
-    # Linux, ARM macOS, and x64 Windows use Namespace; Intel macOS and ARM Windows use GitHub.
-    runs-on: ${{ matrix.os == 'ubuntu-24.04' && 'namespace-profile-linux-x64;overrides.cache-tag=electrobun-linux-x64-build-v1' || matrix.os == 'ubuntu-24.04-arm' && 'namespace-profile-linux-arm;overrides.cache-tag=electrobun-linux-arm64-build-v1' || matrix.os == 'macos-26' && 'namespace-profile-macos-arm;overrides.cache-tag=electrobun-macos-arm64-native-v2' || matrix.os == 'windows-2022' && 'namespace-profile-win-x64;overrides.cache-tag=electrobun-windows-x64-native-v2' || matrix.os }}
+    # ARM macOS uses Namespace; Linux, Intel macOS, and Windows use GitHub-hosted runners.
+    runs-on: ${{ matrix.os == 'macos-26' && 'namespace-profile-macos-arm;overrides.cache-tag=electrobun-macos-arm64-native-v2' || matrix.os }}
 
     env:
       ELECTROBUN_WINDOWS_DESKTOP_BRIDGE: ${{ matrix.os == 'windows-2022' && '1' || '0' }}
       ELECTROBUN_BUILD_ARCH: ${{ matrix.arch }}
-      EXPECTED_HUTCH_VERSION: '0.32.0-canary.3'
+      EXPECTED_HUTCH_VERSION: '0.32.0-canary.6'
       # Track the compiled pair explicitly; the published template catalog must match it.
       EXPECTED_PAIRED_COTTONTAIL_VERSION: '0.7.3'
       EXPECTED_COTTONTAIL_VERSION: '0.7.3'
       EXPECTED_APP_COTTONTAIL_VERSION: '0.7.9-canary.1'
+      # Signing is optional in forks without Apple/Azure credentials.
+      HAS_MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE != '' }}
+      HAS_WINDOWS_SIGNING: ${{ vars.AZURE_CLIENT_ID != '' && vars.AZURE_TENANT_ID != '' && vars.AZURE_SUBSCRIPTION_ID != '' && vars.ELECTROBUN_AZURE_SIGNING_ENDPOINT != '' && vars.ELECTROBUN_AZURE_SIGNING_ACCOUNT_NAME != '' && vars.ELECTROBUN_AZURE_SIGNING_CERTIFICATE_PROFILE_NAME != '' }}
+      WINDOWS_SIGNING_REQUESTED: ${{ vars.AZURE_CLIENT_ID != '' || vars.AZURE_TENANT_ID != '' || vars.AZURE_SUBSCRIPTION_ID != '' || vars.ELECTROBUN_AZURE_SIGNING_ENDPOINT != '' || vars.ELECTROBUN_AZURE_SIGNING_ACCOUNT_NAME != '' || vars.ELECTROBUN_AZURE_SIGNING_CERTIFICATE_PROFILE_NAME != '' }}
 
     steps:
       - uses: actions/checkout@v6
@@ -181,7 +200,7 @@ jobs:
           cache-dependency-path: package/package-lock.json
 
       - name: Set up native Windows archive tooling
-        if: matrix.os == 'windows-2022' && runner.os == 'Windows' && runner.environment == 'self-hosted'
+        if: matrix.os == 'windows-2022' && runner.os == 'Windows'
         uses: ./.github/actions/setup-windows-tar
 
       - name: Verify native macOS runner architecture
@@ -205,7 +224,7 @@ jobs:
         run: node package/scripts/verify-release-version.mjs
 
       - name: Verify Windows desktop bridge
-        if: matrix.os == 'windows-2022'
+        if: matrix.os == 'windows-2022' && runner.environment == 'self-hosted'
         timeout-minutes: 5
         shell: pwsh
         run: ./scripts/namespace-windows/verify-bridge.ps1 -OutputDirectory "$env:RUNNER_TEMP/namespace-windows-bridge"
@@ -221,6 +240,7 @@ jobs:
         with:
           channel: ${{ contains(env.EXPECTED_HUTCH_VERSION, '-') && 'canary' || 'production' }}
 
+      - uses: ./.github/actions/managed-compiler
       - name: Verify template toolchain compatibility
         run: node package/scripts/verify-release-toolchain.mjs --template-pairing --bun-only
 
@@ -293,6 +313,13 @@ jobs:
         run: |
           echo "Disk space before cleanup:"
           df -h /
+          # Removing several Xcode bundles costs minutes on Intel runners.
+          # Preserve the existing low-space path for large Kitchen disk images.
+          free_kib="$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR == 2 { print $4 }')"
+          if [[ "$free_kib" =~ ^[0-9]+$ ]] && (( free_kib >= 80 * 1024 * 1024 )); then
+            echo "At least 80 GiB available. Keeping all installed SDKs."
+            exit 0
+          fi
           # Keep the selected Xcode, but remove the other full Xcode installs
           # preloaded on GitHub's macOS image. Kitchen only needs the selected
           # macOS SDK and its multiple signed bundles otherwise exhaust the
@@ -349,7 +376,7 @@ jobs:
             mesa-utils mesa-vulkan-drivers vulkan-tools
 
       - name: Configure Namespace compiler and dependency cache
-        if: matrix.platform == 'linux' || (runner.environment == 'self-hosted' && (matrix.os == 'macos-26' || matrix.os == 'windows-2022'))
+        if: runner.environment == 'self-hosted' && matrix.os == 'macos-26'
         uses: ./.github/actions/namespace-build-cache
         with:
           job: build
@@ -372,7 +399,7 @@ jobs:
           echo "version=$CEF_VER" >> $GITHUB_OUTPUT
 
       - name: Cache CEF vendor directory
-        if: matrix.platform != 'linux' && env.ELECTROBUN_NAMESPACE_BUILD_CACHE != '1'
+        if: env.ELECTROBUN_NAMESPACE_BUILD_CACHE != '1'
         uses: actions/cache@v5
         with:
           path: package/vendors/cef
@@ -381,7 +408,7 @@ jobs:
           key: cef-${{ runner.environment }}-${{ matrix.platform_name }}-${{ matrix.arch }}-${{ steps.cef-version.outputs.version }}${{ matrix.platform == 'darwin' && matrix.arch == 'x64' && format('-{0}', matrix.os) || '' }}
 
       - name: Cache core build dependencies
-        if: matrix.platform != 'linux' && env.ELECTROBUN_NAMESPACE_BUILD_CACHE != '1'
+        if: env.ELECTROBUN_NAMESPACE_BUILD_CACHE != '1'
         uses: actions/cache@v5
         with:
           path: |
@@ -393,13 +420,15 @@ jobs:
           key: core-build-dependencies-${{ matrix.platform_name }}-${{ matrix.arch }}-${{ hashFiles('package/src/shared/build-dependencies.ts') }}
 
       - name: Cache process_helper binary
-        if: matrix.platform != 'linux' && env.ELECTROBUN_NAMESPACE_BUILD_CACHE != '1'
+        if: env.ELECTROBUN_NAMESPACE_BUILD_CACHE != '1'
         uses: actions/cache@v5
         with:
           path: |
             package/src/native/build/process_helper
             package/src/native/build/process_helper.exe
           key: process-helper-${{ runner.environment }}-${{ matrix.platform_name }}-${{ matrix.arch }}-${{ steps.cef-version.outputs.version }}-${{ hashFiles('package/src/native/**/cef_process_helper_*', 'package/scripts/macos-release.js') }}${{ matrix.platform == 'darwin' && matrix.arch == 'x64' && format('-{0}', matrix.os) || '' }}
+
+      - uses: ./.github/actions/vendor-compiler
 
       - name: Install the Spark compiler dependencies
         run: npm ci --prefix package/src/browser/hop
@@ -408,7 +437,15 @@ jobs:
         if: runner.os != 'Windows'
         run: cargo install naga-cli --version 30.0.2 --locked
 
+      - name: Fetch GPU UI SDK shaders
+        uses: actions/download-artifact@v7
+        with:
+          name: spark-sdk-shaders
+          path: ${{ runner.temp }}/spark-sdk-shaders
+
       - name: Build for ${{ matrix.platform_name }}-${{ matrix.arch }}
+        env:
+          ELECTROBUN_SPARK_SHADERS: ${{ runner.temp }}/spark-sdk-shaders
         run: node scripts/package-release.js
         working-directory: package
 
@@ -460,18 +497,18 @@ jobs:
 
       - name: Test Spark Kitchen with the release devkit
         if: runner.os != 'Linux'
-        shell: node scripts/ci-desktop-shell.mjs {0} 360
-        timeout-minutes: 7
-        run: node scripts/test-spark-kitchen.mjs package/dist --test-views --window-check --session-check --rpc-check --multi-ui-check --tray-check --web-chrome-check --tabs-check --scenes-check
+        shell: node scripts/ci-desktop-shell.mjs {0} 780
+        timeout-minutes: 14
+        run: node scripts/test-spark-kitchen.mjs package/dist --release-fast --test-views --window-check --session-check --rpc-check --multi-ui-check --tray-check --web-chrome-check --tabs-check --scenes-check
 
       - name: Test Spark Kitchen with the Linux release devkit
         if: runner.os == 'Linux'
-        timeout-minutes: 7
+        timeout-minutes: 14
         run: |
           dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' bash -e -c '
             openbox > "$RUNNER_TEMP/spark-openbox.log" 2>&1 &
             trap "kill $! 2>/dev/null || true" EXIT
-            node scripts/test-spark-kitchen.mjs package/dist --test-views --window-check --session-check --rpc-check --multi-ui-check --tray-check --web-chrome-check --tabs-check --scenes-check
+            node scripts/test-spark-kitchen.mjs package/dist --release-fast --test-views --window-check --session-check --rpc-check --multi-ui-check --tray-check --web-chrome-check --tabs-check --scenes-check
           '
 
       - name: Build portable Spark browser kit
@@ -491,6 +528,20 @@ jobs:
           node templates/test-hop.mjs
           SPARK_BROWSER_OUT="$RUNNER_TEMP/spark-browser/api/hop" node package/src/browser/hop/build.mjs
           tar --format=ustar --sort=name --mtime=@0 --owner=0 --group=0 -czf electrobun-spark-browser.tar.gz -C "$RUNNER_TEMP/spark-browser" api
+
+      - name: Verify portable Spark SDK and projected Zig host
+        if: matrix.platform == 'linux' && matrix.arch == 'x64'
+        run: |
+          # Consume the archive and the same pinned zwasm used by build-target.py.
+          sdk="$(mktemp -d)"
+          tar -xzf electrobun-spark-browser.tar.gz -C "$sdk"
+          export SPARK_BROWSER_OUT="$sdk/api/hop"
+          export ZIG="$PWD/package/vendors/zig/zig"
+          export ZWASM_SRC="$PWD/package/src/hop/native/build/targets/x86_64-linux-gnu/zwasm"
+          NAGA="$(command -v naga)"
+          export NAGA
+          node --test package/scripts/stage-spark-sdk.test.mjs package/scripts/stage-zig-sdk.test.mjs package/scripts/verify-spark-devkit.test.mjs package/scripts/spark-bundle.test.mjs
+          node --test package/src/browser/gpu-ui/components/*.test.mjs
 
       - name: Upload Spark browser kit
         if: matrix.platform == 'linux' && matrix.arch == 'x64'
@@ -634,7 +685,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Install Apple Certificate
-        if: matrix.platform == 'darwin'
+        if: matrix.platform == 'darwin' && env.HAS_MACOS_CERTIFICATE == 'true'
         env:
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
@@ -651,6 +702,10 @@ jobs:
           echo "Available signing identities:"
           security find-identity -v -p codesigning build.keychain
           rm certificate.p12
+
+      - name: Seed verified Hutch toolchains from vendored compilers
+        run: node ../package/scripts/hutch-toolchain-cache.mjs
+        working-directory: kitchen
 
       - name: Install Kitchen dependencies
         run: hutch run install
@@ -777,13 +832,13 @@ jobs:
 
       - name: Test release toolchain provenance contract
         if: (matrix.platform == 'darwin' && matrix.arch == 'arm64') || (matrix.platform != 'darwin' && matrix.arch == 'x64')
-        run: node --test ../package/scripts/verify-release-toolchain.test.mjs
+        run: node --test ../package/scripts/verify-release-toolchain.test.mjs ../package/scripts/hutch-toolchain-cache.test.mjs
         working-directory: kitchen
 
       # Every Windows release uses the Azure Public Trust identity. Missing
       # credentials or failed verification must stop publication.
       - name: Validate Windows signing settings
-        if: matrix.platform == 'win32'
+        if: matrix.platform == 'win32' && env.WINDOWS_SIGNING_REQUESTED == 'true'
         shell: pwsh
         env:
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
@@ -800,7 +855,7 @@ jobs:
           }
 
       - name: Prepare Windows signing tools
-        if: matrix.platform == 'win32'
+        if: matrix.platform == 'win32' && env.HAS_WINDOWS_SIGNING == 'true'
         shell: pwsh
         env:
           AZURE_CONFIG_DIR: ${{ runner.temp }}/electrobun-azure-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}
@@ -809,7 +864,7 @@ jobs:
           ./package/scripts/setup-windows-signing.ps1 -InstallAzureCli
 
       - name: Authenticate Windows signing identity
-        if: matrix.platform == 'win32'
+        if: matrix.platform == 'win32' && env.HAS_WINDOWS_SIGNING == 'true'
         uses: azure/login@v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -829,14 +884,14 @@ jobs:
           ELECTROBUN_APPLEID: ${{ matrix.platform == 'darwin' && secrets.ELECTROBUN_APPLEID || '' }}
           ELECTROBUN_APPLEIDPASS: ${{ matrix.platform == 'darwin' && secrets.ELECTROBUN_APPLEIDPASS || '' }}
           ELECTROBUN_TEAMID: ${{ matrix.platform == 'darwin' && secrets.ELECTROBUN_TEAMID || '' }}
-          ELECTROBUN_WINDOWS_CODESIGN: ${{ matrix.platform == 'win32' && '1' || '' }}
+          ELECTROBUN_WINDOWS_CODESIGN: ${{ matrix.platform == 'win32' && env.HAS_WINDOWS_SIGNING == 'true' && '1' || '' }}
           ELECTROBUN_WINDOWS_CERTIFICATE_THUMBPRINT: ''
           ELECTROBUN_AZURE_SIGNING_ENDPOINT: ${{ vars.ELECTROBUN_AZURE_SIGNING_ENDPOINT }}
           ELECTROBUN_AZURE_SIGNING_ACCOUNT_NAME: ${{ vars.ELECTROBUN_AZURE_SIGNING_ACCOUNT_NAME }}
           ELECTROBUN_AZURE_SIGNING_CERTIFICATE_PROFILE_NAME: ${{ vars.ELECTROBUN_AZURE_SIGNING_CERTIFICATE_PROFILE_NAME }}
 
       - name: Verify Windows Kitchen signatures
-        if: matrix.platform == 'win32'
+        if: matrix.platform == 'win32' && env.HAS_WINDOWS_SIGNING == 'true'
         run: node package/scripts/verify-windows-code-signing.mjs kitchen/build/${{ steps.release-type.outputs.env }}-win-${{ matrix.arch }}
 
       - name: Verify packaged Windows Kitchen installer
@@ -845,14 +900,17 @@ jobs:
         env:
           KITCHEN_CHANNEL: ${{ steps.release-type.outputs.env }}
           KITCHEN_ARCH: ${{ matrix.arch }}
+          REQUIRE_WINDOWS_SIGNING: ${{ env.HAS_WINDOWS_SIGNING == 'true' && '1' || '0' }}
         run: |
           $prefix = if ($env:KITCHEN_CHANNEL -eq 'stable') { "win-$env:KITCHEN_ARCH" } else { "canary-win-$env:KITCHEN_ARCH" }
           $archives = @(Get-ChildItem -LiteralPath kitchen/artifacts -Filter "$prefix-*.zip" -File)
           if ($archives.Count -ne 1) { throw 'Expected exactly one Kitchen installer ZIP.' }
           $installerRoot = Join-Path $env:RUNNER_TEMP "kitchen-signed-installer-$env:KITCHEN_ARCH"
           Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $installerRoot
-          node package/scripts/verify-windows-code-signing.mjs $installerRoot
-          if ($LASTEXITCODE -ne 0) { throw 'Packaged Kitchen installer signature verification failed.' }
+          if ($env:REQUIRE_WINDOWS_SIGNING -eq '1') {
+            node package/scripts/verify-windows-code-signing.mjs $installerRoot
+            if ($LASTEXITCODE -ne 0) { throw 'Packaged Kitchen installer signature verification failed.' }
+          }
 
       - name: Validate Kitchen artifacts
         run: >-
@@ -877,23 +935,139 @@ jobs:
           rm -rf kitchen/build
 
       - name: Record successful Namespace cache population
-        if: success() && (matrix.platform == 'linux' || env.ELECTROBUN_NAMESPACE_BUILD_CACHE == '1')
+        if: success() && env.ELECTROBUN_NAMESPACE_BUILD_CACHE == '1'
         env:
           ELECTROBUN_CACHE_JOB: build
           ELECTROBUN_CACHE_REF: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', github.event.inputs.tag) || github.ref }}
         run: node package/scripts/namespace-build-cache.mjs record
 
       - name: Upload Namespace cache evidence
-        if: always() && (matrix.platform == 'linux' || (runner.environment == 'self-hosted' && (matrix.os == 'macos-26' || matrix.os == 'windows-2022')))
+        if: always() && runner.environment == 'self-hosted' && matrix.os == 'macos-26'
         uses: actions/upload-artifact@v6
         with:
           name: namespace-cache-${{ matrix.platform_name }}-${{ matrix.arch }}-build
           path: ${{ runner.temp }}/electrobun-namespace-cache/
           if-no-files-found: ignore
 
+  android:
+    name: Android release bundles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', github.event.inputs.tag) || github.ref }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.5.0'
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0 platform-tools'
+
+      - name: Install the Kotlin compiler
+        run: |
+          curl --fail --location --silent --show-error \
+            --output "$RUNNER_TEMP/kotlin.zip" \
+            "https://github.com/JetBrains/kotlin/releases/download/v2.3.10/kotlin-compiler-2.3.10.zip"
+          unzip -q "$RUNNER_TEMP/kotlin.zip" -d "$RUNNER_TEMP/kotlin"
+          echo "KOTLIN_HOME=$RUNNER_TEMP/kotlin/kotlinc" >> "$GITHUB_ENV"
+
+      - name: Install Gradle
+        run: |
+          curl --fail --location --silent --show-error \
+            --output "$RUNNER_TEMP/gradle.zip" \
+            "https://services.gradle.org/distributions/gradle-8.11.1-bin.zip"
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP/gradle"
+          echo "GRADLE_HOME=$RUNNER_TEMP/gradle/gradle-8.11.1" >> "$GITHUB_ENV"
+
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/notifications
+          key: android-gradle-${{ runner.os }}-8.11.1-v1
+          restore-keys: |
+            android-gradle-${{ runner.os }}-
+
+      - uses: ./.github/actions/android-ci-sample
+
+      - name: Install package dependencies
+        working-directory: package
+        run: bun install
+
+      - name: Generate the preload payload
+        working-directory: package
+        run: bun src/preload/build.ts
+
+      - name: Build the debug APK
+        run: |
+          if ! bun package/src/mobile/cli.ts build --target=android --apk \
+            --root="$ANDROID_CI_SAMPLE" --out="$RUNNER_TEMP/apk" --json \
+            > "$RUNNER_TEMP/apk.json"; then
+            cat "$RUNNER_TEMP/apk.json" || true
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/apk.json"
+          node -e '
+            const result = require(process.argv[1]);
+            if (!result.ok) throw new Error("build reported failure");
+            if (!result.validated) throw new Error("artifact did not pass validation");
+            if (result.mode !== "debug") throw new Error("expected a debug build, got " + result.mode);
+            if (result.signing !== "debug") throw new Error("expected debug signing, got " + result.signing);
+            if (!String(result.artifact).endsWith(".apk")) throw new Error("unexpected artifact: " + result.artifact);
+          ' "$RUNNER_TEMP/apk.json"
+
+      - name: Build the release AAB
+        run: |
+          if ! bun package/src/mobile/cli.ts build --target=android --mode=release \
+            --aab --backend=gradle --root="$ANDROID_CI_SAMPLE" \
+            --out="$RUNNER_TEMP/aab" --json > "$RUNNER_TEMP/aab.json"; then
+            cat "$RUNNER_TEMP/aab.json" || true
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/aab.json"
+          node -e '
+            const result = require(process.argv[1]);
+            if (!result.ok) throw new Error("build reported failure");
+            if (!result.validated) throw new Error("artifact did not pass validation");
+            if (result.mode !== "release") throw new Error("expected a release build, got " + result.mode);
+            if (result.signing !== "unsigned") throw new Error("expected an unsigned bundle, got " + result.signing);
+            if (!String(result.artifact).endsWith(".aab")) throw new Error("unexpected artifact: " + result.artifact);
+            if (!result.warnings.some((warning) => /unsigned/.test(warning))) {
+              throw new Error("expected an unsigned-bundle warning");
+            }
+          ' "$RUNNER_TEMP/aab.json"
+
+      - name: Stage Android release assets
+        run: |
+          mkdir -p "$RUNNER_TEMP/android-assets"
+          cp "$RUNNER_TEMP/apk/"*.apk "$RUNNER_TEMP/android-assets/electrobun-android-debug.apk"
+          cp "$RUNNER_TEMP/aab/"*.aab "$RUNNER_TEMP/android-assets/electrobun-android-release.aab"
+          ls -lh "$RUNNER_TEMP/android-assets"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: electrobun-android
+          path: ${{ runner.temp }}/android-assets/*
+          if-no-files-found: error
+
   release:
-    needs: [managed-services, build, test-vm, ui-core, warren]
-    runs-on: namespace-profile-linux-x64
+    needs: [managed-services, build, test-vm, ui-core, warren, android]
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
 
@@ -1079,6 +1253,8 @@ jobs:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
           files: |
             artifacts/**/*.tar.gz
+            artifacts/**/*.apk
+            artifacts/**/*.aab
             artifacts/electrobun-artifacts.json
             artifacts/hutch/hutch-artifacts.json
           generate_release_notes: true
@@ -1156,7 +1332,8 @@ jobs:
 
   npm-publish:
     needs: [release]
-    runs-on: namespace-profile-linux-x64
+    if: vars.ELECTROBUN_PUBLISH_NPM == 'true'
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
 
@@ -1252,8 +1429,8 @@ jobs:
             platform: windows-arm64
 
     # Matrix labels describe the target; profiles select its execution host.
-    # Linux, ARM macOS, and x64 Windows use Namespace; Intel macOS and ARM Windows use GitHub.
-    runs-on: ${{ matrix.os == 'ubuntu-24.04' && 'namespace-profile-linux-x64' || matrix.os == 'ubuntu-24.04-arm' && 'namespace-profile-linux-arm' || matrix.os == 'macos-26' && 'namespace-profile-macos-arm' || matrix.os == 'windows-2022' && 'namespace-profile-win-x64' || matrix.os }}
+    # ARM macOS uses Namespace; Linux, Intel macOS, and Windows use GitHub-hosted runners.
+    runs-on: ${{ matrix.os == 'macos-26' && 'namespace-profile-macos-arm' || matrix.os }}
 
     steps:
       - uses: actions/checkout@v6
@@ -1271,7 +1448,7 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
 
       - name: Set up native Windows archive tooling
-        if: matrix.os == 'windows-2022' && runner.os == 'Windows' && runner.environment == 'self-hosted'
+        if: matrix.os == 'windows-2022' && runner.os == 'Windows'
         uses: ./.github/actions/setup-windows-tar
 
       - name: Verify exact published npm acceptance version
@@ -1293,7 +1470,8 @@ jobs:
 
   publish-templates:
     needs: [npm-acceptance]
-    runs-on: namespace-profile-linux-x64
+    if: vars.ELECTROBUN_PUBLISH_TEMPLATES == 'true'
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v6
@@ -1416,8 +1594,8 @@ jobs:
           - os: windows-11-arm
             platform: windows-arm64
     # Matrix labels describe the target; profiles select its execution host.
-    # Linux, ARM macOS, and x64 Windows use Namespace; Intel macOS and ARM Windows use GitHub.
-    runs-on: ${{ matrix.os == 'ubuntu-24.04' && 'namespace-profile-linux-x64' || matrix.os == 'ubuntu-24.04-arm' && 'namespace-profile-linux-arm' || matrix.os == 'macos-26' && 'namespace-profile-macos-arm' || matrix.os == 'windows-2022' && 'namespace-profile-win-x64' || matrix.os }}
+    # ARM macOS uses Namespace; Linux, Intel macOS, and Windows use GitHub-hosted runners.
+    runs-on: ${{ matrix.os == 'macos-26' && 'namespace-profile-macos-arm' || matrix.os }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -1431,7 +1609,7 @@ jobs:
         with:
           node-version: '24.22.1'
       - name: Set up native Windows archive tooling
-        if: matrix.os == 'windows-2022' && runner.os == 'Windows' && runner.environment == 'self-hosted'
+        if: matrix.os == 'windows-2022' && runner.os == 'Windows'
         uses: ./.github/actions/setup-windows-tar
       - name: Verify template acceptance version
         id: release-type

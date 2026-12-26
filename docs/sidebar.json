@@ -14,6 +14,10 @@
             "link": "/electrobun/guides/quick-start/"
           },
           {
+            "label": "Mobile (experimental)",
+            "link": "/electrobun/guides/mobile/"
+          },
+          {
             "label": "Hot Reloading",
             "link": "/electrobun/guides/hot-reloading/"
           },
@@ -75,6 +79,10 @@
               {
                 "label": "Cross-bundling",
                 "link": "/electrobun/guides/spark-bundling/"
+              },
+              {
+                "label": "BVH ray queries with Spark and Rust",
+                "link": "/electrobun/guides/thunder-bvh/"
               }
             ]
           },

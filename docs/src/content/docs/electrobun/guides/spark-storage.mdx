@@ -9,7 +9,7 @@ read-only resources, use [asset()](/electrobun/guides/hello-world-spark/#what-st
 
 ## Save a draft
 
-```ts
+```ts sdk=spark
 import { readTextFile, writeTextFile, text, value } from "electrobun"
 
 export function save(): void {
@@ -44,7 +44,7 @@ strings in your app's WebAssembly memory.
 
 ## Read a selected document
 
-```ts
+```ts sdk=spark
 import { dialogPath, openFileDialog, readTextFile, setValue, text } from "electrobun"
 
 export function choose(): void {
@@ -92,4 +92,4 @@ preview without a project path lasts only for that session.
 App data stays separate from source files, Git commits and downloaded builds.
 Clearing site data removes browser copies. Renaming a project changes its
 storage key. Avoid concurrent edits from multiple tabs. Use a dedicated
-secret store for credentials. **Remix OS** exposes none of these file calls.
+secret store for credentials. **Spark Playground** exposes none of these file calls.

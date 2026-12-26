@@ -79,8 +79,8 @@ jobs:
         # https://github.com/actions/runner-images/issues/14751
         include: ${{ fromJSON((inputs.macos_intel_only || inputs.macos_intel_graphics_only) && '[{"runner":"macos-15-intel","arch":"x64"}]' || inputs.macos_arm_only && '[{"runner":"macos-26","arch":"arm64"}]' || inputs.macos_window_only && '[{"runner":"macos-26","arch":"arm64"},{"runner":"macos-15-intel","arch":"x64"}]' || inputs.windows_arm_only && '[{"runner":"windows-11-arm","arch":"arm64"}]' || (inputs.windows_native_ui_only || inputs.windows_gpu_only) && '[{"runner":"windows-2022","arch":"x64"},{"runner":"windows-11-arm","arch":"arm64"}]' || inputs.linux_updater_only && '[{"runner":"ubuntu-24.04","arch":"x64"}]' || inputs.primary_only && '[{"runner":"macos-26","arch":"arm64"},{"runner":"ubuntu-24.04","arch":"x64"},{"runner":"windows-2022","arch":"x64"}]' || '[{"runner":"macos-26","arch":"arm64"},{"runner":"macos-15-intel","arch":"x64"},{"runner":"ubuntu-24.04","arch":"x64"},{"runner":"ubuntu-24.04-arm","arch":"arm64"},{"runner":"windows-2022","arch":"x64"},{"runner":"windows-11-arm","arch":"arm64"}]') }}
     # Keep logical matrix targets stable for test selection and artifact names.
-    # Linux, ARM macOS, and x64 Windows use Namespace; Intel macOS and ARM Windows use GitHub.
-    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'namespace-profile-linux-x64;overrides.cache-tag=electrobun-linux-x64-vm-v1' || matrix.runner == 'ubuntu-24.04-arm' && 'namespace-profile-linux-arm;overrides.cache-tag=electrobun-linux-arm64-vm-v1' || matrix.runner == 'macos-26' && 'namespace-profile-macos-arm;overrides.cache-tag=electrobun-macos-arm64-native-v2' || matrix.runner == 'windows-2022' && 'namespace-profile-win-x64;overrides.cache-tag=electrobun-windows-x64-native-v2' || matrix.runner }}
+    # Linux and Windows targets run on GitHub-hosted runners; ARM macOS uses Namespace.
+    runs-on: ${{ matrix.runner == 'macos-26' && 'namespace-profile-macos-arm;overrides.cache-tag=electrobun-macos-arm64-native-v2' || matrix.runner }}
     timeout-minutes: 330
     env:
       ELECTROBUN_WINDOWS_DESKTOP_BRIDGE: ${{ matrix.runner == 'windows-2022' && '1' || '0' }}
@@ -113,7 +113,7 @@ jobs:
           cache: npm
           cache-dependency-path: package/package-lock.json
       - name: Set up native Windows archive tooling
-        if: matrix.runner == 'windows-2022' && runner.os == 'Windows' && runner.environment == 'self-hosted'
+        if: matrix.runner == 'windows-2022' && runner.os == 'Windows'
         uses: ./.github/actions/setup-windows-tar
       - name: Validate focused macOS window selection
         if: github.event_name == 'workflow_dispatch' && inputs.macos_window_only
@@ -171,6 +171,7 @@ jobs:
       - uses: ./.github/actions/install-hutch
         with:
           channel: canary
+      - uses: ./.github/actions/managed-compiler
       - name: Verify native Windows GPU runner architecture
         if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.windows_gpu_only
         working-directory: package
@@ -207,6 +208,13 @@ jobs:
         run: |
           echo "Disk space before cleanup:"
           df -h /
+          # Removing several Xcode bundles costs minutes on Intel runners.
+          # Preserve the existing low-space path for large Kitchen disk images.
+          free_kib="$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR == 2 { print $4 }')"
+          if [[ "$free_kib" =~ ^[0-9]+$ ]] && (( free_kib >= 80 * 1024 * 1024 )); then
+            echo "At least 80 GiB available. Keeping all installed SDKs."
+            exit 0
+          fi
           # Keep the selected Xcode, but remove the other full Xcode installs
           # preloaded on GitHub's macOS image. Kitchen only needs the selected
           # macOS SDK and its multiple signed bundles otherwise exhaust the
@@ -262,11 +270,13 @@ jobs:
             xvfb xauth libxtst6 openbox dbus-x11 dunst libglib2.0-bin mesa-utils mesa-vulkan-drivers vulkan-tools
 
       - name: Configure Namespace compiler and dependency cache
-        if: runner.os == 'Linux' || (runner.environment == 'self-hosted' && (matrix.runner == 'macos-26' || matrix.runner == 'windows-2022'))
+        if: runner.environment == 'self-hosted' && matrix.runner == 'macos-26'
         uses: ./.github/actions/namespace-build-cache
         with:
           job: vm
           ref: ${{ inputs.ref || github.ref }}
+
+      - uses: ./.github/actions/vendor-compiler
 
       - name: Install dependencies
         working-directory: package
@@ -571,7 +581,7 @@ jobs:
           PYTHON
 
       - name: Record successful Namespace cache population
-        if: success() && (runner.os == 'Linux' || env.ELECTROBUN_NAMESPACE_BUILD_CACHE == '1')
+        if: success() && env.ELECTROBUN_NAMESPACE_BUILD_CACHE == '1'
         env:
           ELECTROBUN_CACHE_JOB: vm
           ELECTROBUN_CACHE_REF: ${{ inputs.ref || github.ref }}

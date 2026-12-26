@@ -43,6 +43,7 @@ import { goHostTuple, rustHostTriple, verifyGoToolchain, verifyRustToolchain } f
 import { assertWindowsBinaryArchitecture } from "./scripts/windows-binary-architecture.mjs";
 import { zigCompilerHostArchitecture } from "./scripts/zig-compiler-host.mjs";
 import { systemTarBinary } from "./scripts/windows-tar.mjs";
+import { stageZigSdk } from "./scripts/stage-zig-sdk.mjs";
 import { missingBsdiffPackageFiles, stageBsdiffPackage } from "./scripts/bsdiff-package.mjs";
 import {
 	NATIVE_DEVKIT_MANIFEST_FILENAME,
@@ -759,13 +760,7 @@ async function copyApiFiles() {
 	cpSync("src/preload", "dist/api/preload", { recursive: true, force: true });
 	cpSync("src/mobile", "dist/api/mobile", { recursive: true, force: true });
 
-	mkdirSync("dist/zig-sdk", { recursive: true });
-	cpSync("src/sdks/zig/electrobun.zig", "dist/zig-sdk/electrobun.zig", {
-		force: true,
-	});
-	// Electrobun UI engine sources: Zig apps link it statically as the
-	// `electrobun_ui` module (zig-sdk/ui/root.zig, next to electrobun.zig)
-	cpSync("src/ui-core/src", "dist/zig-sdk/ui", { recursive: true, force: true });
+	stageZigSdk("src", "dist/zig-sdk");
 	mkdirSync("dist/rust-sdk", { recursive: true });
 	cpSync("src/sdks/rust/electrobun.rs", "dist/rust-sdk/electrobun.rs", {
 		force: true,
@@ -1243,7 +1238,7 @@ async function vendorRust() {
 	try {
 		await $`mkdir -p vendors ${tempExtractDir}`;
 		console.log(`Downloading Rust ${RUST_VERSION} for ${rustTriple}...`);
-		await $`curl --fail --location --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 300 --connect-timeout 30 --max-time 180 "${rustUrl}" --output "${tempTarball}"`;
+		await $`curl --fail --location --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 1200 --connect-timeout 30 --max-time 900 "${rustUrl}" --output "${tempTarball}"`;
 		validateDownload(tempTarball, "rust");
 
 		runInherited(systemTarBinary(), ["-xJf", tempTarball, "-C", tempExtractDir]);

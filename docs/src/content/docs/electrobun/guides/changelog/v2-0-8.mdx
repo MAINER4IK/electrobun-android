@@ -46,15 +46,15 @@ for configuration and current limits.
   have a 32 MiB wire limit and outgoing socket buffers have 64 MiB budgets,
   with native messaging fallback. These are socket limits, not total app-memory
   limits. See [Electroview](/electrobun/apis/browser/electroview-class/).
-  ([#518](https://github.com/blackboardsh/electrobun/issues/518))
+  (#518)
 - `runtime.rpcTransport: "native"` selects native WebView messaging without
   opening Electrobun's localhost RPC listener. It preserves typed RPC in all
   main-process SDKs and both renderer families; unrelated app networking is
   unaffected. See [runtime configuration](/electrobun/apis/cli/build-configuration/#runtime-values).
-  ([#424](https://github.com/blackboardsh/electrobun/issues/424))
+  (#424)
 - RPC base64 encoding avoids per-byte allocations. Embedded-view layout uses
   observers with a slower fallback instead of a 100 ms poll per view.
-  ([#624](https://github.com/blackboardsh/electrobun/issues/624))
+  (#624)
 
 ## Sessions and browser lifecycle
 
@@ -62,46 +62,46 @@ for configuration and current limits.
   ephemeral partition, including profiles without an open application view,
   and preserves sibling profiles. Unsupported session-storage clearing no
   longer broadens the request to other stores.
-  ([#608](https://github.com/blackboardsh/electrobun/issues/608))
+  (#608)
 - Windows cookie operations run on the UI thread, escape returned JSON, and
   preserve remove-then-set ordering, including before the first view and after
   a persistent view closes.
-  ([#620](https://github.com/blackboardsh/electrobun/issues/620))
+  (#620)
 - macOS WebKit cookie handling preserves HttpOnly and SameSite. Named ephemeral
   sessions retain their store identity across cookie/view operations, and
   clearing one store preserves its siblings.
-  ([#589](https://github.com/blackboardsh/electrobun/issues/589))
+  (#589)
 - macOS CEF waits for custom persistent profiles to initialize before creating
   browsers. Cookie and localStorage persistence is covered across fresh
   processes in Bun and Cottontail. Closing a child browser preserves its
   application window.
-  ([#380](https://github.com/blackboardsh/electrobun/issues/380))
+  (#380)
 - Removed Windows CEF views close their child browsers, including removal
   during asynchronous creation. Pending creation no longer causes a teardown
   crash. Hidden CEF and WGPU children stay hidden through resize and sibling
   creation; Windows CEF also reconciles layout after asynchronous creation.
-  ([#601](https://github.com/blackboardsh/electrobun/issues/601),
-  [#622](https://github.com/blackboardsh/electrobun/issues/622))
+  (#601,
+  #622)
 - Linux persistent and ephemeral WebKit contexts inherit the default context's
   process-sandbox setting before view creation. This is separate from host-RPC
-  permissions. ([#595](https://github.com/blackboardsh/electrobun/issues/595))
+  permissions. (#595)
 - CEF injects its bridge/preload into streamed HTML and documents without an
   exact `<head>` tag, including short embedded-WGPU pages.
 
 ## Windows windows and menus
 
 - WebView2 restores keyboard focus after OS window activation.
-  ([#629](https://github.com/blackboardsh/electrobun/issues/629))
+  (#629)
 - `hiddenInset` windows retain native system/minimize/maximize capabilities
   and maximize within the monitor work area rather than covering the taskbar.
-  ([#558](https://github.com/blackboardsh/electrobun/issues/558))
+  (#558)
 - Actual WebView2 popup requests emit `new-window-open`; holding Ctrl during
   ordinary navigation no longer creates duplicate popup events.
-  ([#549](https://github.com/blackboardsh/electrobun/issues/549))
+  (#549)
 - Tray, application, and context menus use bounded command registries and
   owner-scoped action data. Repeated menu replacement no longer exhausts
   16-bit Windows command IDs or retains obsolete SDK action data.
-  ([#610](https://github.com/blackboardsh/electrobun/issues/610))
+  (#610)
 
 ## macOS input, displays, and desktop integration
 
@@ -109,33 +109,33 @@ for configuration and current limits.
   event. WebKit accepts the first click in an inactive window, and double-click
   drag regions apply native zoom behavior. Mirrored WebKit content retains its
   visible presentation through AppKit layout and deferred resize processing.
-  ([#145](https://github.com/blackboardsh/electrobun/issues/145),
-  [#513](https://github.com/blackboardsh/electrobun/issues/513),
-  [#561](https://github.com/blackboardsh/electrobun/issues/561))
+  (#145,
+  #513,
+  #561)
 - Views refit on display/backing-scale changes, and screen/window coordinates
   use the global desktop coordinate space. Packaged Bun/Cottontail regressions
   cover 1x/2x virtual-display transitions on ARM64 and Intel.
-  ([#575](https://github.com/blackboardsh/electrobun/issues/575))
+  (#575)
 - Global shortcuts use Carbon hotkeys without requiring the app's Accessibility
   permission. Shortcut and screen operations dispatch on the main thread.
-  ([#334](https://github.com/blackboardsh/electrobun/issues/334))
+  (#334)
 - Submenu parents open their submenu instead of being registered as clickable
   commands. Asynchronous menu and Dock callbacks retain their action data.
-  ([#572](https://github.com/blackboardsh/electrobun/issues/572),
-  [#581](https://github.com/blackboardsh/electrobun/issues/581))
+  (#572,
+  #581)
 - The [Dock API](/electrobun/apis/dock/) adds custom menus, badge text, and
   progress overlays. Visible badges depend on macOS notification permission
   and app-icon badge settings; setter success means the native API accepted
-  the value. ([#392](https://github.com/blackboardsh/electrobun/issues/392))
+  the value. (#392)
 - TypeScript [notification helpers](/electrobun/apis/utils/#notifications) add
   click callbacks with JSON metadata and foreground-presentation controls on
   macOS. Windows/Linux retain best-effort delivery without click callbacks;
   clicks after app exit are not guaranteed to relaunch or replay.
-  ([#384](https://github.com/blackboardsh/electrobun/issues/384))
+  (#384)
 - Document associations can declare existing/imported UTIs, such as Markdown,
   rather than always exporting a new document type. See
   [file associations](/electrobun/apis/cli/build-configuration/#file-associations).
-  ([#551](https://github.com/blackboardsh/electrobun/issues/551))
+  (#551)
 
 ## Embedded views, hosted apps, and WebGPU
 
@@ -143,12 +143,12 @@ for configuration and current limits.
   slots, and boxless ancestors. macOS native mask/hit-test coverage is included;
   this does not establish complete Windows/Linux attached-child pixel coverage
   or rounded/rotated clipping support.
-  ([#264](https://github.com/blackboardsh/electrobun/issues/264))
+  (#264)
 - macOS CEF page zoom now affects rendered layout and survives browser creation
   and navigation. Linux rejects invalid zoom values and has real CEF
   layout/navigation regressions. Windows CEF coverage for the full requested
   behavior remains pending.
-  ([#381](https://github.com/blackboardsh/electrobun/issues/381))
+  (#381)
 - The [hosted-web-app template and guide](/electrobun/guides/remote-web-apps/)
   provide local navigation controls, isolated persistent remote content, and
   navigation policies installed before initial loading. Malformed policies
@@ -156,38 +156,38 @@ for configuration and current limits.
   opening unmanaged windows. All four Bun/Cottontail × native/CEF combinations
   have macOS and Linux acceptance coverage; Windows and provider-specific OAuth
   flows remain outstanding.
-  ([#270](https://github.com/blackboardsh/electrobun/issues/270))
+  (#270)
 - The WebGPU adapter installs standard enum globals, implements buffer
   `mapState`, and lets Dawn infer omitted shader entry points instead of forcing
-  `main`. ([#542](https://github.com/blackboardsh/electrobun/issues/542),
-  [#543](https://github.com/blackboardsh/electrobun/issues/543),
-  [#544](https://github.com/blackboardsh/electrobun/issues/544))
+  `main`. (#542,
+  #543,
+  #544)
 - Embedded WGPU canvases use their initialized view dimensions rather than a
   1x1 fallback. Babylon/Three rendering, resize, texture, and depth readback
   regressions cover both JavaScript runtimes. Windows composition surfaces
   preserve configured texture usage for GPU readback.
-  ([#305](https://github.com/blackboardsh/electrobun/issues/305))
+  (#305)
 - [Three.js guidance](/electrobun/apis/webgpu/#threejs-imports) uses standalone
   Three imports and the maintained canvas shim instead of an obsolete
   Electrobun `three` re-export. Compatible package versions still matter.
-  ([#527](https://github.com/blackboardsh/electrobun/issues/527))
+  (#527)
 
 ## Packaging, updates, and toolchain
 
 - Archive reconstruction uses wide literal-span arithmetic, fixing update
   preparation spinning at 100% CPU on literal runs of 64 KiB or more.
-  ([#605](https://github.com/blackboardsh/electrobun/issues/605))
+  (#605)
 - macOS `build.mac.bundleMode: "expanded"` distributes a runnable app without
   first-launch extraction while retaining managed updates and uninstall.
   Signed Zig/Cottontail full/delta update lifecycles are covered. Cottontail
   bytecode lives in sealed Resources and runtime scratch files stay outside
   the signed app. See [bundle layouts](/electrobun/guides/bundling-and-distribution/#macos-bundle-layout-and-installer-progress).
-  ([#359](https://github.com/blackboardsh/electrobun/issues/359))
+  (#359)
 - `release.installer.showProgress: false` suppresses routine extraction
   progress while preserving managed installation and error reporting. Full
   success/corrupt-input paths are covered on macOS and Linux; Windows hidden
   installation coverage remains outstanding.
-  ([#612](https://github.com/blackboardsh/electrobun/issues/612))
+  (#612)
 - [Windows signing](/electrobun/guides/code-signing/#windows-signing) is an
   experimental opt-in with certificate-store and Azure providers. Hutch signs
   configured payloads, wrappers, Setup.exe, and unattended installers before
@@ -201,33 +201,33 @@ for configuration and current limits.
   preserving paths below the literal source prefix and watching for newly added
   files. Existing literal paths retain their meaning, including bracket and
   brace characters in filenames.
-  ([#24](https://github.com/blackboardsh/electrobun/issues/24))
+  (#24)
 - Windows CEF packaging in Hutch `0.31.0` avoids duplicate copies of
   large CEF binaries and data files while retaining resource packs in the
   locations CEF needs.
-  ([#586](https://github.com/blackboardsh/electrobun/issues/586))
+  (#586)
 - Cottontail apps use `0.7.9-canary.1` with synchronized native startup. The
   build-time Cottontail pairing remains `0.7.3`; default build scripts use Bun.
 - Windows vendoring uses the native system tar even when Git Bash's GNU tar
   appears first on PATH.
-  ([#547](https://github.com/blackboardsh/electrobun/issues/547))
+  (#547)
 - Launcher argument forwarding preserves Unicode, empty arguments, quotes,
   trailing backslashes, and stdin across runtime layouts. Fresh-launcher
   subprocess coverage runs on all six release targets.
-  ([#483](https://github.com/blackboardsh/electrobun/issues/483),
-  [#554](https://github.com/blackboardsh/electrobun/issues/554))
+  (#483,
+  #554)
 
 ## SDK, templates, and Warren
 
 - Shipped TypeScript supports `exactOptionalPropertyTypes`; SDK FFI string
   buffers stay alive through native calls.
-  ([#516](https://github.com/blackboardsh/electrobun/issues/516))
+  (#516)
 - `runtime.activateOnLaunch` and per-window `activate` overrides control new
   JavaScript-window activation. macOS foreground-preservation checks pass;
   Windows/Linux and real watch-mode restart validation remain outstanding.
-  ([#288](https://github.com/blackboardsh/electrobun/issues/288))
+  (#288)
 - Templates ignore generated `.cottontail-tmp/` state.
-  ([#539](https://github.com/blackboardsh/electrobun/issues/539))
+  (#539)
 - [Warren scheduling](/electrobun/apis/ui/reactivity/#runaway-updates) contains
   reactive cycles, reports `WarrenReactiveCycleError`, and yields large updates
   across timer tasks. Microtask feedback cannot reset the shared host-turn
@@ -235,9 +235,9 @@ for configuration and current limits.
 - Documentation now explains build-environment values during config evaluation,
   `BuildConfig.isPackaged`/`channel`, and Linux's menu-first tray limitation.
   Linux raw tray-icon clicks were not added.
-  ([#261](https://github.com/blackboardsh/electrobun/issues/261),
-  [#432](https://github.com/blackboardsh/electrobun/issues/432),
-  [#374](https://github.com/blackboardsh/electrobun/issues/374))
+  (#261,
+  #432,
+  #374)
 - New [directory publishing](/electrobun/guides/managed-deploys/) and
   [managed-host migration](/electrobun/guides/migrate-to-managed-deploys/)
   instructions cover Dash account setup, staged uploads, and publication.

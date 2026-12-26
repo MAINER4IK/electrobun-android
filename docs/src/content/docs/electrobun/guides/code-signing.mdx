@@ -417,7 +417,7 @@ Configure these GitHub Actions **repository variables**:
 | `AZURE_SUBSCRIPTION_ID` | Subscription containing the signing account |
 
 The build job uses the GitHub environment `release`, giving all version tags
-the same OIDC subject: `repo:blackboardsh/electrobun:environment:release`.
+the same OIDC subject: `repo:Pocketboardsh-Technologies-inc/electrobun-extended:environment:release`.
 Create a federated credential for that subject, issuer
 `https://token.actions.githubusercontent.com`, and audience
 `api://AzureADTokenExchange`. Restrict the GitHub environment to the `main`
@@ -458,8 +458,10 @@ To bootstrap Azure signing:
 2. Give the build identity the **Artifact Signing Certificate Profile Signer**
    role on the Public Trust certificate profile.
 3. Add a GitHub Actions federated credential to that identity for organization
-   `blackboardsh`, repository `electrobun`, entity type **Environment**, value `release`.
-   Its subject is `repo:blackboardsh/electrobun:environment:release`, issuer is
+   `Pocketboardsh-Technologies-inc`, repository `electrobun-extended`, entity type
+   **Environment**, value `release`.
+   Its subject is
+   `repo:Pocketboardsh-Technologies-inc/electrobun-extended:environment:release`, issuer is
    `https://token.actions.githubusercontent.com`, and audience is
    `api://AzureADTokenExchange`. Forks must use their own organization/repository.
 4. In GitHub Actions, run **Kitchen Windows signing smoke** from `main`. Download

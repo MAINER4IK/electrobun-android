@@ -7,7 +7,7 @@ import { join, delimiter } from "node:path";
 import test from "node:test";
 import { systemTarBinary } from "../../../package/scripts/windows-tar.mjs";
 
-// Replacement-tool qualification added for the Namespace Windows rollout.
+// Replacement-tool qualification added for Windows runner rollout.
 // UCRT64 bsdtar does not round-trip Unicode argv through its narrow main().
 // Exercise the Unicode path via cwd and relative names, and absolute paths in
 // an ASCII fixture directory. Product regressions remain in

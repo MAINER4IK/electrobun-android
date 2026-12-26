@@ -13,7 +13,7 @@ fail() {
 [[ -n "${RUNNER_TEMP:-}" && -d "$RUNNER_TEMP" ]] || fail "RUNNER_TEMP is unavailable"
 
 # A step shell exits before the remaining build/tests. Bind the assertions to
-# its actual Runner.Worker ancestor instead, including Namespace's .exe name.
+# its actual Runner.Worker ancestor, including the .exe suffix on Windows runners.
 worker_pid=
 ancestor_pid=$$
 for ((depth = 0; depth < 64; depth++)); do

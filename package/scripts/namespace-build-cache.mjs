@@ -42,7 +42,7 @@ const toolVersion = (tool) => toolOutput(tool);
 export function collectWindowsIdentity({
 	command = "pwsh",
 	args = ["-NoLogo", "-NoProfile", "-File",
-		join(repository, ".github/actions/namespace-build-cache/windows-cache.ps1"), "-Mode", "identity"],
+		join(repository, ".github/actions/build-cache/windows-cache.ps1"), "-Mode", "identity"],
 	timeout = 120_000,
 } = {}) {
 	let output;

@@ -631,6 +631,7 @@ function validateReleaseTestGates(source) {
 	const vm = job(source, "test-vm");
 	const uiCore = job(source, "ui-core");
 	const warren = job(source, "warren");
+	const android = job(source, "android");
 	const smoke = job(source, "desktop-smoke");
 	const dependencies = (body) => {
 		const match = body.match(/^    needs: \[([^\]]+)\]$/m);
@@ -653,6 +654,21 @@ function validateReleaseTestGates(source) {
 	assert.match(uiCore, /uses: \.\/\.github\/workflows\/ui-core\.yml/);
 	assert.match(warren, /uses: \.\/\.github\/workflows\/warren\.yml/);
 	assert.match(smoke, /uses: \.\/\.github\/workflows\/desktop-smoke\.yml/);
+	for (const [label, artifact] of [["debug APK", "electrobun-android-apk"], ["release AAB", "electrobun-android-aab"]]) {
+		assert.match(android, new RegExp(`^            artifact_name: ${artifact}$`, "m"), `release must build the Android ${label}`);
+	}
+	assert.match(android, /^            artifact_file: electrobun-android-debug\.apk$/m);
+	assert.match(android, /^            artifact_file: electrobun-android-release\.aab$/m);
+	assert.match(
+		android,
+		/^    runs-on: \$\{\{ matrix\.runner == 'ubuntu-24\.04' && 'namespace-profile-linux-x64' \|\| matrix\.runner \}\}$/m,
+		"Android builds must run on the Namespace Linux profile",
+	);
+	assert.match(
+		android,
+		/^          ref: \$\{\{ github\.event_name == 'workflow_dispatch' && format\('refs\/tags\/\{0\}', github\.event\.inputs\.tag\) \|\| github\.ref \}\}$/m,
+		"Android builds must use the exact release ref",
+	);
 	const buildRef = build.match(/^          ref: (.+)$/m)?.[1];
 	assert.ok(buildRef, "release build must select an exact source ref");
 	assert.equal(managed.match(/^          ref: (.+)$/m)?.[1], buildRef, "managed contracts must test the exact release ref");
@@ -1097,9 +1113,14 @@ test("all CI workflows exclude Cottontail execution without removing shipped run
 });
 
 // Linux, Windows, and Intel macOS run on GitHub-hosted images; ARM macOS uses Namespace.
-const standaloneNamespaceRoutes = {};
+const standaloneNamespaceRoutes = {
+	"ubuntu-24.04": "namespace-profile-linux-x64",
+	"ubuntu-24.04-arm": "namespace-profile-linux-arm",
+};
 const namespaceRoutes = {
+	...standaloneNamespaceRoutes,
 	"macos-26": "namespace-profile-macos-arm",
+	"windows-2022": "namespace-profile-win-x64",
 };
 const releaseWorkflowNames = new Set([
 	"release.yml", "ui-core.yml", "test-vm.yml", "desktop-smoke.yml", "spark-cross-bundle.yml", "warren.yml",
@@ -1145,7 +1166,7 @@ for (const filename of [
 test("each native OS/architecture uses one provider throughout the release workflow graph", () => {
 	const directory = new URL("../../.github/workflows/", import.meta.url);
 	const providers = new Map();
-	const namespaceTargets = new Set(["macos-arm64"]);
+	const namespaceTargets = new Set(["linux-x64", "linux-arm64", "macos-arm64", "windows-x64"]);
 	for (const filename of releaseWorkflowNames) {
 		const source = readFileSync(new URL(filename, directory), "utf8");
 		for (const [, dependency] of source.matchAll(/^    uses: \.\/\.github\/workflows\/([^\s]+)$/gm)) {
@@ -1177,13 +1198,13 @@ test("each native OS/architecture uses one provider throughout the release workf
 	}
 });
 
-test("every hosted Windows release job verifies archive capabilities before its workload", () => {
+test("every Namespace Windows release job verifies archive capabilities before its workload", () => {
 	let auditedJobs = 0;
 	for (const filename of releaseWorkflowNames) {
 		const source = readFileSync(new URL(`../../.github/workflows/${filename}`, import.meta.url), "utf8");
 		const cases = workflowRunnerCases(source);
 		const names = new Set(cases.filter(({ routing, matrix }) =>
-			evaluateWorkflowExpression(routing, { matrix }).split(";")[0] === "windows-2022").map(({ name }) => name));
+			evaluateWorkflowExpression(routing, { matrix }).split(";")[0] === "namespace-profile-win-x64").map(({ name }) => name));
 		for (const name of names) {
 			const body = job(source, name);
 			const setup = namedStep(body, "Set up native Windows archive tooling");
@@ -1194,8 +1215,8 @@ test("every hosted Windows release job verifies archive capabilities before its 
 				const os = logical.startsWith("windows-") ? "Windows" : logical.startsWith("macos-") ? "macOS" : "Linux";
 				for (const environment of ["self-hosted", "github-hosted"]) {
 					assert.equal(evaluateWorkflowExpression(`\${{ ${condition} }}`, { matrix, runner: { os, environment } }),
-						logical === "windows-2022",
-						`${filename}/${name}: archive setup must run on Windows x64`);
+						logical === "windows-2022" && environment === "self-hosted",
+						`${filename}/${name}: archive setup must only affect Namespace Windows x64`);
 				}
 			}
 			const nodeSetup = body.indexOf("uses: actions/setup-node@");
@@ -1206,7 +1227,7 @@ test("every hosted Windows release job verifies archive capabilities before its 
 			auditedJobs++;
 		}
 	}
-	assert.equal(auditedJobs, 8, "audit all eight hosted Windows jobs in the release graph");
+	assert.equal(auditedJobs, 8, "audit all eight Namespace Windows jobs in the release graph");
 });
 
 test("Namespace VM routing preserves Linux navigation stress and Windows updater settings", () => {
@@ -1244,26 +1265,29 @@ test("GitHub image cleanup never deletes toolchains or caches from Namespace run
 	}
 });
 
-test("ARM macOS release cache identities survive release tags while other targets stay hosted", () => {
+test("Namespace compiler caches retain Linux identities and share desktop generations across release tags", () => {
 	const identities = new Set();
-	for (const [source, jobName] of [[workflow, "build"], [windowDiagnosticWorkflow, "test"]]) {
+	for (const [source, jobName, family] of [[workflow, "build", "build"], [windowDiagnosticWorkflow, "test", "vm"]]) {
 		const routing = job(source, jobName).match(/^    runs-on: (.+)$/m)[1];
-		const macosMatrix = { runner: "macos-26", os: "macos-26" };
-		const first = evaluateWorkflowExpression(routing, { matrix: macosMatrix, github: { ref: "refs/tags/v2.0.9-beta.3", sha: "first" } });
-		const second = evaluateWorkflowExpression(routing, { matrix: macosMatrix, github: { ref: "refs/tags/v2.0.9-beta.4", sha: "second" } });
-		const expected = `${namespaceRoutes["macos-26"]};overrides.cache-tag=electrobun-macos-arm64-native-v2`;
-		assert.equal(first, expected, "ARM macOS must mount its stable compiler cache");
-		assert.equal(second, expected, "different beta tags must address the same ARM macOS compiler cache");
-		identities.add(first.split(";overrides.cache-tag=")[1]);
-		for (const logical of ["ubuntu-24.04", "ubuntu-24.04-arm", "windows-2022", "macos-15-intel", "windows-11-arm"]) {
+		for (const [logical, expectedTag] of [
+			["ubuntu-24.04", `electrobun-linux-x64-${family}-v1`],
+			["ubuntu-24.04-arm", `electrobun-linux-arm64-${family}-v1`],
+			["macos-26", "electrobun-macos-arm64-native-v2"],
+			["windows-2022", "electrobun-windows-x64-native-v2"],
+		]) {
 			const matrix = { runner: logical, os: logical };
-			const hostedFirst = evaluateWorkflowExpression(routing, { matrix, github: { ref: "refs/tags/v2.0.9-beta.3", sha: "first" } });
-			const hostedSecond = evaluateWorkflowExpression(routing, { matrix, github: { ref: "refs/tags/v2.0.9-beta.4", sha: "second" } });
-			assert.equal(hostedFirst, logical, "hosted release targets must not request Namespace cache profiles");
-			assert.equal(hostedSecond, logical, "hosted release routing must not depend on the release tag");
+			const first = evaluateWorkflowExpression(routing, { matrix, github: { ref: "refs/tags/v2.0.9-beta.3", sha: "first" } });
+			const second = evaluateWorkflowExpression(routing, { matrix, github: { ref: "refs/tags/v2.0.9-beta.4", sha: "second" } });
+			assert.equal(first, second, "different beta tags must address the same compiler cache");
+			assert.equal(first, `${namespaceRoutes[logical]};overrides.cache-tag=${expectedTag}`);
+			identities.add(first.split(";overrides.cache-tag=")[1]);
+		}
+		for (const logical of ["macos-15-intel", "windows-11-arm"]) {
+			assert.equal(evaluateWorkflowExpression(routing, { matrix: { runner: logical, os: logical } }), logical,
+				"GitHub fallback targets must not request Namespace cache volumes");
 		}
 	}
-	assert.equal(identities.size, 1, "build and VM share one ARM macOS native compiler cache tag");
+	assert.equal(identities.size, 6, "preserve four Linux family tags and share one build/VM tag per desktop target");
 });
 
 test("UI and desktop smoke cache families survive release tag changes without sharing snapshots", () => {
@@ -1273,29 +1297,29 @@ test("UI and desktop smoke cache families survive release tag changes without sh
 	]) {
 		const source = readFileSync(new URL(`../../.github/workflows/${filename}`, import.meta.url), "utf8");
 		const routing = job(source, jobName).match(/^    runs-on: (.+)$/m)[1];
-		const contexts = [
-			{ ref: "refs/tags/v2.0.9-beta.18", sha: "first" },
-			{ ref: "refs/tags/v2.0.9-beta.19", sha: "second" },
-			{ ref: "refs/heads/cache-validation", sha: "third" },
-		];
-		const matrix = { runner: "macos-26", platform: "macos-arm64" };
-		const selected = contexts.map(github => evaluateWorkflowExpression(routing, { matrix, github }));
-		const expected = `${namespaceRoutes["macos-26"]};overrides.cache-tag=electrobun-macos-arm64-${family}-v1`;
-		assert.ok(selected.every(value => value === expected),
-			`${filename}: ARM macOS must reuse one explicit cache across tags and diagnostic branches`);
-		assert.ok(!identities.has(expected), "concurrent UI and smoke jobs must retain independent cache snapshots");
-		identities.add(expected);
-		for (const logical of [
-			"ubuntu-24.04", "ubuntu-24.04-arm", "windows-2022", "macos-15-intel", "windows-11-arm",
+		for (const [logical, target] of [
+			["ubuntu-24.04", "linux-x64"], ["ubuntu-24.04-arm", "linux-arm64"],
+			["macos-26", "macos-arm64"], ["windows-2022", "windows-x64"],
 		]) {
-			const hostedMatrix = { runner: logical, platform: `platform-${logical}` };
-			for (const github of contexts) {
-				assert.equal(evaluateWorkflowExpression(routing, { matrix: hostedMatrix, github }), logical,
-					`${filename}: ${logical} must stay on its GitHub-hosted runner`);
-			}
+			const matrix = { runner: logical, platform: target };
+			const contexts = [
+				{ ref: "refs/tags/v2.0.9-beta.18", sha: "first" },
+				{ ref: "refs/tags/v2.0.9-beta.19", sha: "second" },
+				{ ref: "refs/heads/cache-validation", sha: "third" },
+			];
+			const selected = contexts.map(github => evaluateWorkflowExpression(routing, { matrix, github }));
+			const expected = `${namespaceRoutes[logical]};overrides.cache-tag=electrobun-${target}-${family}-v1`;
+			assert.ok(selected.every(value => value === expected),
+				`${filename}: ${target} must reuse one explicit cache across tags and diagnostic branches`);
+			assert.ok(!identities.has(expected), "concurrent UI and smoke jobs must retain independent cache snapshots");
+			identities.add(expected);
+		}
+		for (const logical of ["macos-15-intel", "windows-11-arm"]) {
+			assert.equal(evaluateWorkflowExpression(routing, { matrix: { runner: logical } }), logical,
+				`${filename}: unsupported Namespace targets must keep their GitHub runners`);
 		}
 	}
-	assert.equal(identities.size, 2, "each of UI and smoke needs a separate ARM macOS cache family");
+	assert.equal(identities.size, 8, "each of the four Namespace targets needs separate UI and smoke cache families");
 });
 
 function validateDesktopSmokeCacheRouting(source) {
@@ -1312,7 +1336,7 @@ function validateDesktopSmokeCacheRouting(source) {
 		{ name: "focused Kitchen", event: "workflow_dispatch", inputs: { scenarios: "kitchen-native-ui" }, focused: true },
 		{ name: "focused compiler templates", event: "workflow_dispatch", inputs: { scenarios: "zig-wgpu,go-maze-wgpu" }, focused: true },
 	];
-	assert.equal(rows.length, 6, "exercise all six native targets");
+	assert.equal(rows.length, 6, "exercise all four Namespace targets and both GitHub fallbacks");
 	for (const matrix of rows) {
 		for (const scenario of cases) {
 			const selected = evaluateWorkflowExpression(routing, { matrix, inputs: scenario.inputs,
@@ -1337,17 +1361,6 @@ test("focused smoke routing rejects treating absent reusable inputs as a subset"
 	);
 	assert.notEqual(changed, publishedSmokeWorkflow);
 	assert.throws(() => validateDesktopSmokeCacheRouting(changed), { code: "ERR_ASSERTION" });
-});
-
-test("only ARM macOS release targets use a Namespace runner profile", () => {
-	const directory = new URL("../../.github/workflows/", import.meta.url);
-	for (const filename of readdirSync(directory).filter(name => name.endsWith(".yml"))) {
-		const source = readFileSync(new URL(filename, directory), "utf8");
-		for (const [profile] of source.matchAll(/namespace-profile-[a-z0-9-]+/g)) {
-			assert.equal(profile, "namespace-profile-macos-arm",
-				`${filename} must keep Linux and Windows on GitHub-hosted runners`);
-		}
-	}
 });
 
 test("UI caching selects one cache backend and preserves fresh test execution", () => {
@@ -1381,7 +1394,7 @@ test("UI caching selects one cache backend and preserves fresh test execution", 
 		"cache success requires both the test and library build to finish");
 });
 
-test("published desktop cache setup is limited to the ARM macOS Namespace target", () => {
+test("published desktop cache setup is limited to the four Namespace targets", () => {
 	const body = job(publishedSmokeWorkflow, "smoke");
 	const mount = namedStep(body, "Cache desktop compiler toolchains on Namespace");
 	const condition = mount.match(/^        if: (.+)$/m)[1];
@@ -1389,7 +1402,7 @@ test("published desktop cache setup is limited to the ARM macOS Namespace target
 	for (const matrix of targets) {
 		for (const environment of ["self-hosted", "github-hosted"]) {
 			assert.equal(evaluateWorkflowExpression(`\${{ ${condition} }}`, { matrix, runner: { environment } }),
-				environment === "self-hosted" && matrix.runner === "macos-26",
+				environment === "self-hosted" && Object.hasOwn(namespaceRoutes, matrix.runner),
 				`${matrix.platform}: the cache must not change GitHub acceptance jobs`);
 		}
 	}
@@ -1432,8 +1445,8 @@ test("Namespace cache mounting follows dependency setup and does not cache test 
 			const os = { linux: "Linux", darwin: "macOS", win32: "Windows" }[row.platform];
 			for (const environment of ["self-hosted", "github-hosted"]) {
 				assert.equal(evaluateWorkflowExpression(`\${{ ${condition} }}`, { matrix, runner: { os, environment } }),
-					environment === "self-hosted" && row.os === "macos-26",
-					`${jobName}: hosted jobs skip Namespace caches; only ARM macOS uses them`);
+					row.platform === "linux" || (environment === "self-hosted" && ["macos-26", "windows-2022"].includes(row.os)),
+					`${jobName}: preserve Linux behavior and only add the two Namespace desktop targets`);
 			}
 		}
 	}
@@ -1497,7 +1510,7 @@ test("Namespace cache provenance records only successful workloads and retains f
 					assert.equal(evaluateWorkflowExpression(`\${{ ${condition} }}`, {
 						matrix: { platform }, runner: { os: { linux: "Linux", darwin: "macOS", win32: "Windows" }[platform] },
 						env: { ELECTROBUN_NAMESPACE_BUILD_CACHE: enabled }, success: () => succeeded,
-					}), succeeded && enabled === "1", `${family}: failed or unconfigured jobs must not bless a cache`);
+					}), succeeded && (platform === "linux" || enabled === "1"), `${family}: failed or unconfigured desktop jobs must not bless a cache`);
 				}
 			}
 		}
@@ -1512,7 +1525,7 @@ test("Namespace cache provenance records only successful workloads and retains f
 				for (const environment of ["github-hosted", "self-hosted"]) {
 					assert.equal(evaluateWorkflowExpression(`\${{ ${evidenceCondition} }}`, {
 						matrix: row, runner: { environment }, always: () => true, success: () => false,
-					}), environment === "self-hosted" && row.os === "macos-26",
+					}), row.platform === "linux" || (environment === "self-hosted" && ["macos-26", "windows-2022"].includes(row.os)),
 					"every Namespace cache target must retain receipts even when preparation or its workload fails");
 				}
 			}
@@ -1529,11 +1542,10 @@ test("Namespace volumes avoid duplicate archive caching and survive release clea
 	for (const name of ["Cache CEF vendor directory", "Cache core build dependencies", "Cache process_helper binary"]) {
 		const condition = namedStep(build, name).match(/^        if: (.+)$/m)[1];
 		for (const row of releaseBuildTargets) {
-			for (const enabled of ["", "1"]) {
-				assert.equal(evaluateWorkflowExpression(`\${{ ${condition} }}`, {
-					matrix: row, env: { ELECTROBUN_NAMESPACE_BUILD_CACHE: enabled },
-				}), enabled !== "1", `${name}: Namespace must not restore overlapping archive caches`);
-			}
+			const enabled = ["macos-26", "windows-2022"].includes(row.os) ? "1" : "";
+			assert.equal(evaluateWorkflowExpression(`\${{ ${condition} }}`, {
+				matrix: row, env: { ELECTROBUN_NAMESPACE_BUILD_CACHE: enabled },
+			}), row.platform !== "linux" && enabled !== "1", `${name}: Namespace must not restore overlapping archive caches`);
 		}
 	}
 	const cleanup = namedStep(build, "Clean up after artifact upload");

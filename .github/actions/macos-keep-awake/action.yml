@@ -1,4 +1,4 @@
-name: Keep Namespace macOS desktop awake
+name: Keep macOS desktop awake
 description: Keep the CI desktop available until its runner worker exits, for at most six hours.
 runs:
   using: composite

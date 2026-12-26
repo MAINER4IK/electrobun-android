@@ -38,8 +38,8 @@ jobs:
           - { runner: ubuntu-24.04, platform: linux-x64 }
           - { runner: windows-2022, platform: windows-x64 }
     # Matrix labels describe the target; profiles select its execution host.
-    # ARM macOS uses Namespace; Linux, Intel macOS, and Windows use GitHub-hosted runners.
-    runs-on: ${{ matrix.runner == 'macos-26' && 'namespace-profile-macos-arm' || matrix.runner }}
+    # Linux, ARM macOS, and x64 Windows use Namespace; Intel macOS and ARM Windows use GitHub.
+    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'namespace-profile-linux-x64' || matrix.runner == 'ubuntu-24.04-arm' && 'namespace-profile-linux-arm' || matrix.runner == 'macos-26' && 'namespace-profile-macos-arm' || matrix.runner == 'windows-2022' && 'namespace-profile-win-x64' || matrix.runner }}
     timeout-minutes: 20
     env:
       HUTCH_NO_UPDATE_CHECK: '1'
@@ -63,7 +63,7 @@ jobs:
           cache: npm
           cache-dependency-path: package/package-lock.json
       - name: Set up native Windows archive tooling
-        if: matrix.runner == 'windows-2022' && runner.os == 'Windows'
+        if: matrix.runner == 'windows-2022' && runner.os == 'Windows' && runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-windows-tar
       - uses: ./.github/actions/install-hutch
         with:
@@ -160,8 +160,8 @@ jobs:
             artifact_platform: win
 
     # Matrix labels describe the target; profiles select its execution host.
-    # ARM macOS uses Namespace; Linux, Intel macOS, and Windows use GitHub-hosted runners.
-    runs-on: ${{ matrix.os == 'macos-26' && 'namespace-profile-macos-arm;overrides.cache-tag=electrobun-macos-arm64-native-v2' || matrix.os }}
+    # Linux, ARM macOS, and x64 Windows use Namespace; Intel macOS and ARM Windows use GitHub.
+    runs-on: ${{ matrix.os == 'ubuntu-24.04' && 'namespace-profile-linux-x64;overrides.cache-tag=electrobun-linux-x64-build-v1' || matrix.os == 'ubuntu-24.04-arm' && 'namespace-profile-linux-arm;overrides.cache-tag=electrobun-linux-arm64-build-v1' || matrix.os == 'macos-26' && 'namespace-profile-macos-arm;overrides.cache-tag=electrobun-macos-arm64-native-v2' || matrix.os == 'windows-2022' && 'namespace-profile-win-x64;overrides.cache-tag=electrobun-windows-x64-native-v2' || matrix.os }}
 
     env:
       ELECTROBUN_WINDOWS_DESKTOP_BRIDGE: ${{ matrix.os == 'windows-2022' && '1' || '0' }}
@@ -200,7 +200,7 @@ jobs:
           cache-dependency-path: package/package-lock.json
 
       - name: Set up native Windows archive tooling
-        if: matrix.os == 'windows-2022' && runner.os == 'Windows'
+        if: matrix.os == 'windows-2022' && runner.os == 'Windows' && runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-windows-tar
 
       - name: Verify native macOS runner architecture
@@ -224,7 +224,7 @@ jobs:
         run: node package/scripts/verify-release-version.mjs
 
       - name: Verify Windows desktop bridge
-        if: matrix.os == 'windows-2022' && runner.environment == 'self-hosted'
+        if: matrix.os == 'windows-2022'
         timeout-minutes: 5
         shell: pwsh
         run: ./scripts/namespace-windows/verify-bridge.ps1 -OutputDirectory "$env:RUNNER_TEMP/namespace-windows-bridge"
@@ -376,7 +376,7 @@ jobs:
             mesa-utils mesa-vulkan-drivers vulkan-tools
 
       - name: Configure Namespace compiler and dependency cache
-        if: runner.environment == 'self-hosted' && matrix.os == 'macos-26'
+        if: matrix.platform == 'linux' || (runner.environment == 'self-hosted' && (matrix.os == 'macos-26' || matrix.os == 'windows-2022'))
         uses: ./.github/actions/namespace-build-cache
         with:
           job: build
@@ -399,7 +399,7 @@ jobs:
           echo "version=$CEF_VER" >> $GITHUB_OUTPUT
 
       - name: Cache CEF vendor directory
-        if: env.ELECTROBUN_NAMESPACE_BUILD_CACHE != '1'
+        if: matrix.platform != 'linux' && env.ELECTROBUN_NAMESPACE_BUILD_CACHE != '1'
         uses: actions/cache@v5
         with:
           path: package/vendors/cef
@@ -408,7 +408,7 @@ jobs:
           key: cef-${{ runner.environment }}-${{ matrix.platform_name }}-${{ matrix.arch }}-${{ steps.cef-version.outputs.version }}${{ matrix.platform == 'darwin' && matrix.arch == 'x64' && format('-{0}', matrix.os) || '' }}
 
       - name: Cache core build dependencies
-        if: env.ELECTROBUN_NAMESPACE_BUILD_CACHE != '1'
+        if: matrix.platform != 'linux' && env.ELECTROBUN_NAMESPACE_BUILD_CACHE != '1'
         uses: actions/cache@v5
         with:
           path: |
@@ -420,7 +420,7 @@ jobs:
           key: core-build-dependencies-${{ matrix.platform_name }}-${{ matrix.arch }}-${{ hashFiles('package/src/shared/build-dependencies.ts') }}
 
       - name: Cache process_helper binary
-        if: env.ELECTROBUN_NAMESPACE_BUILD_CACHE != '1'
+        if: matrix.platform != 'linux' && env.ELECTROBUN_NAMESPACE_BUILD_CACHE != '1'
         uses: actions/cache@v5
         with:
           path: |
@@ -935,14 +935,14 @@ jobs:
           rm -rf kitchen/build
 
       - name: Record successful Namespace cache population
-        if: success() && env.ELECTROBUN_NAMESPACE_BUILD_CACHE == '1'
+        if: success() && (matrix.platform == 'linux' || env.ELECTROBUN_NAMESPACE_BUILD_CACHE == '1')
         env:
           ELECTROBUN_CACHE_JOB: build
           ELECTROBUN_CACHE_REF: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', github.event.inputs.tag) || github.ref }}
         run: node package/scripts/namespace-build-cache.mjs record
 
       - name: Upload Namespace cache evidence
-        if: always() && runner.environment == 'self-hosted' && matrix.os == 'macos-26'
+        if: always() && (matrix.platform == 'linux' || (runner.environment == 'self-hosted' && (matrix.os == 'macos-26' || matrix.os == 'windows-2022')))
         uses: actions/upload-artifact@v6
         with:
           name: namespace-cache-${{ matrix.platform_name }}-${{ matrix.arch }}-build
@@ -950,9 +950,35 @@ jobs:
           if-no-files-found: ignore
 
   android:
-    name: Android release bundles
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    name: Android ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: apk
+            mode: debug
+            signing: debug
+            extension: .apk
+            timeout: 30
+            build_args: "--apk --mode=debug"
+            artifact_name: electrobun-android-apk
+            artifact_file: electrobun-android-debug.apk
+          - runner: ubuntu-24.04
+            target: aab
+            mode: release
+            signing: unsigned
+            extension: .aab
+            timeout: 45
+            build_args: "--aab --backend=gradle --mode=release"
+            artifact_name: electrobun-android-aab
+            artifact_file: electrobun-android-release.aab
+    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'namespace-profile-linux-x64' || matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    env:
+      BUN_VERSION: '1.5.0'
+      KOTLIN_VERSION: '2.3.10'
+      GRADLE_VERSION: '8.11.1'
     steps:
       - uses: actions/checkout@v6
         with:
@@ -961,7 +987,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: '1.5.0'
+          bun-version: ${{ env.BUN_VERSION }}
 
       - uses: actions/setup-node@v6
         with:
@@ -977,29 +1003,35 @@ jobs:
         with:
           packages: 'platforms;android-36 build-tools;36.0.0 platform-tools'
 
+      # The bundled-toolchain backend runs kotlinc directly instead of Gradle.
       - name: Install the Kotlin compiler
+        if: matrix.target == 'apk'
         run: |
           curl --fail --location --silent --show-error \
             --output "$RUNNER_TEMP/kotlin.zip" \
-            "https://github.com/JetBrains/kotlin/releases/download/v2.3.10/kotlin-compiler-2.3.10.zip"
+            "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip"
           unzip -q "$RUNNER_TEMP/kotlin.zip" -d "$RUNNER_TEMP/kotlin"
           echo "KOTLIN_HOME=$RUNNER_TEMP/kotlin/kotlinc" >> "$GITHUB_ENV"
 
+      # The generated project has no Gradle wrapper jar, so CI installs the
+      # distribution the wrapper properties pin.
       - name: Install Gradle
+        if: matrix.target == 'aab'
         run: |
           curl --fail --location --silent --show-error \
             --output "$RUNNER_TEMP/gradle.zip" \
-            "https://services.gradle.org/distributions/gradle-8.11.1-bin.zip"
+            "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip"
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP/gradle"
-          echo "GRADLE_HOME=$RUNNER_TEMP/gradle/gradle-8.11.1" >> "$GITHUB_ENV"
+          echo "GRADLE_HOME=$RUNNER_TEMP/gradle/gradle-${GRADLE_VERSION}" >> "$GITHUB_ENV"
 
       - name: Cache Gradle dependencies
+        if: matrix.target == 'aab'
         uses: actions/cache@v5
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/notifications
-          key: android-gradle-${{ runner.os }}-8.11.1-v1
+          key: android-gradle-${{ runner.os }}-${{ env.GRADLE_VERSION }}-v1
           restore-keys: |
             android-gradle-${{ runner.os }}-
 
@@ -1013,61 +1045,59 @@ jobs:
         working-directory: package
         run: bun src/preload/build.ts
 
-      - name: Build the debug APK
-        run: |
-          if ! bun package/src/mobile/cli.ts build --target=android --apk \
-            --root="$ANDROID_CI_SAMPLE" --out="$RUNNER_TEMP/apk" --json \
-            > "$RUNNER_TEMP/apk.json"; then
-            cat "$RUNNER_TEMP/apk.json" || true
-            exit 1
-          fi
-          cat "$RUNNER_TEMP/apk.json"
-          node -e '
-            const result = require(process.argv[1]);
-            if (!result.ok) throw new Error("build reported failure");
-            if (!result.validated) throw new Error("artifact did not pass validation");
-            if (result.mode !== "debug") throw new Error("expected a debug build, got " + result.mode);
-            if (result.signing !== "debug") throw new Error("expected debug signing, got " + result.signing);
-            if (!String(result.artifact).endsWith(".apk")) throw new Error("unexpected artifact: " + result.artifact);
-          ' "$RUNNER_TEMP/apk.json"
+      - name: Typecheck
+        if: matrix.target == 'apk'
+        working-directory: package
+        run: bunx tsc -p tsconfig.json --noEmit
 
-      - name: Build the release AAB
+      - name: Test the mobile pipeline
+        if: matrix.target == 'apk'
+        working-directory: package
+        run: bun test src/mobile/__tests__
+
+      - name: Build the ${{ matrix.mode }} ${{ matrix.target }}
         run: |
-          if ! bun package/src/mobile/cli.ts build --target=android --mode=release \
-            --aab --backend=gradle --root="$ANDROID_CI_SAMPLE" \
-            --out="$RUNNER_TEMP/aab" --json > "$RUNNER_TEMP/aab.json"; then
-            cat "$RUNNER_TEMP/aab.json" || true
+          if ! bun package/src/mobile/cli.ts build --target=android ${{ matrix.build_args }} \
+            --root="$ANDROID_CI_SAMPLE" --out="$RUNNER_TEMP/${{ matrix.target }}" --json \
+            > "$RUNNER_TEMP/${{ matrix.target }}.json"; then
+            cat "$RUNNER_TEMP/${{ matrix.target }}.json" || true
             exit 1
           fi
-          cat "$RUNNER_TEMP/aab.json"
+          cat "$RUNNER_TEMP/${{ matrix.target }}.json"
+
+      - name: Check the ${{ matrix.target }}
+        env:
+          EXPECTED_MODE: ${{ matrix.mode }}
+          EXPECTED_SIGNING: ${{ matrix.signing }}
+          EXPECTED_EXTENSION: ${{ matrix.extension }}
+        run: |
           node -e '
             const result = require(process.argv[1]);
             if (!result.ok) throw new Error("build reported failure");
             if (!result.validated) throw new Error("artifact did not pass validation");
-            if (result.mode !== "release") throw new Error("expected a release build, got " + result.mode);
-            if (result.signing !== "unsigned") throw new Error("expected an unsigned bundle, got " + result.signing);
-            if (!String(result.artifact).endsWith(".aab")) throw new Error("unexpected artifact: " + result.artifact);
-            if (!result.warnings.some((warning) => /unsigned/.test(warning))) {
+            if (result.mode !== process.env.EXPECTED_MODE) throw new Error("expected " + process.env.EXPECTED_MODE + " build, got " + result.mode);
+            if (result.signing !== process.env.EXPECTED_SIGNING) throw new Error("expected " + process.env.EXPECTED_SIGNING + " signing, got " + result.signing);
+            if (!String(result.artifact).endsWith(process.env.EXPECTED_EXTENSION)) throw new Error("unexpected artifact: " + result.artifact);
+            if (process.env.EXPECTED_SIGNING === "unsigned" && !result.warnings.some((warning) => /unsigned/.test(warning))) {
               throw new Error("expected an unsigned-bundle warning");
             }
-          ' "$RUNNER_TEMP/aab.json"
+          ' "$RUNNER_TEMP/${{ matrix.target }}.json"
 
-      - name: Stage Android release assets
+      - name: Stage Android release asset
         run: |
           mkdir -p "$RUNNER_TEMP/android-assets"
-          cp "$RUNNER_TEMP/apk/"*.apk "$RUNNER_TEMP/android-assets/electrobun-android-debug.apk"
-          cp "$RUNNER_TEMP/aab/"*.aab "$RUNNER_TEMP/android-assets/electrobun-android-release.aab"
+          cp "$RUNNER_TEMP/${{ matrix.target }}/"* "$RUNNER_TEMP/android-assets/${{ matrix.artifact_file }}"
           ls -lh "$RUNNER_TEMP/android-assets"
 
       - uses: actions/upload-artifact@v6
         with:
-          name: electrobun-android
-          path: ${{ runner.temp }}/android-assets/*
+          name: ${{ matrix.artifact_name }}
+          path: ${{ runner.temp }}/android-assets/${{ matrix.artifact_file }}
           if-no-files-found: error
 
   release:
     needs: [managed-services, build, test-vm, ui-core, warren, android]
-    runs-on: ubuntu-24.04
+    runs-on: namespace-profile-linux-x64
     permissions:
       contents: write
 
@@ -1333,7 +1363,7 @@ jobs:
   npm-publish:
     needs: [release]
     if: vars.ELECTROBUN_PUBLISH_NPM == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: namespace-profile-linux-x64
     permissions:
       contents: read
 
@@ -1429,8 +1459,8 @@ jobs:
             platform: windows-arm64
 
     # Matrix labels describe the target; profiles select its execution host.
-    # ARM macOS uses Namespace; Linux, Intel macOS, and Windows use GitHub-hosted runners.
-    runs-on: ${{ matrix.os == 'macos-26' && 'namespace-profile-macos-arm' || matrix.os }}
+    # Linux, ARM macOS, and x64 Windows use Namespace; Intel macOS and ARM Windows use GitHub.
+    runs-on: ${{ matrix.os == 'ubuntu-24.04' && 'namespace-profile-linux-x64' || matrix.os == 'ubuntu-24.04-arm' && 'namespace-profile-linux-arm' || matrix.os == 'macos-26' && 'namespace-profile-macos-arm' || matrix.os == 'windows-2022' && 'namespace-profile-win-x64' || matrix.os }}
 
     steps:
       - uses: actions/checkout@v6
@@ -1448,7 +1478,7 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
 
       - name: Set up native Windows archive tooling
-        if: matrix.os == 'windows-2022' && runner.os == 'Windows'
+        if: matrix.os == 'windows-2022' && runner.os == 'Windows' && runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-windows-tar
 
       - name: Verify exact published npm acceptance version
@@ -1471,7 +1501,7 @@ jobs:
   publish-templates:
     needs: [npm-acceptance]
     if: vars.ELECTROBUN_PUBLISH_TEMPLATES == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: namespace-profile-linux-x64
 
     steps:
       - uses: actions/checkout@v6
@@ -1594,8 +1624,8 @@ jobs:
           - os: windows-11-arm
             platform: windows-arm64
     # Matrix labels describe the target; profiles select its execution host.
-    # ARM macOS uses Namespace; Linux, Intel macOS, and Windows use GitHub-hosted runners.
-    runs-on: ${{ matrix.os == 'macos-26' && 'namespace-profile-macos-arm' || matrix.os }}
+    # Linux, ARM macOS, and x64 Windows use Namespace; Intel macOS and ARM Windows use GitHub.
+    runs-on: ${{ matrix.os == 'ubuntu-24.04' && 'namespace-profile-linux-x64' || matrix.os == 'ubuntu-24.04-arm' && 'namespace-profile-linux-arm' || matrix.os == 'macos-26' && 'namespace-profile-macos-arm' || matrix.os == 'windows-2022' && 'namespace-profile-win-x64' || matrix.os }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -1609,7 +1639,7 @@ jobs:
         with:
           node-version: '24.22.1'
       - name: Set up native Windows archive tooling
-        if: matrix.os == 'windows-2022' && runner.os == 'Windows'
+        if: matrix.os == 'windows-2022' && runner.os == 'Windows' && runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-windows-tar
       - name: Verify template acceptance version
         id: release-type

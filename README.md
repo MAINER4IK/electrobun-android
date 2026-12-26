@@ -97,9 +97,11 @@ Android requirements:
   at `<project>/build/mobile/runtime/arm64-v8a/bun` or `ELECTROBUN_BUN_ANDROID`.
 
 Verified locally on a Realme RMX3472 (Android 16, arm64): install/launch, WebView
-UI, timer/RPC round-trip, session persistence and logcat. The checked-in
-`android.yml` workflow mirrors the same commands, but its hosted jobs have not run
-on GitHub yet.
+UI, timer/RPC round-trip, session persistence and logcat. The `android` job in
+`.github/workflows/release.yml` mirrors the same commands next to the desktop
+build matrix, so the debug APK and release AAB are built for the same release ref
+and published with the other release assets. Its hosted jobs have not run on
+GitHub yet.
 
 ## What this fork adds
 

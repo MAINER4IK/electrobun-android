@@ -1,208 +1,311 @@
 <p align="center">
-  <a href="https://github.com/MAINER4IK/electrobun-android"><img src="https://github.com/blackboardsh/electrobun/assets/75102186/8799b522-0507-45e9-86e3-c3cfded1aa7c" alt="Logo" height=170></a>
+  <a href="https://electrobun.dev/electrobun/"><img src="https://github.com/blackboardsh/electrobun/assets/75102186/8799b522-0507-45e9-86e3-c3cfded1aa7c" alt="Logo" height=170></a>
 </p>
 
-<h1 align="center">Electrobun — Android fork</h1>
+<h1 align="center">Electrobun</h1>
 
-Build fast, compact desktop apps with TypeScript, Zig, Rust, Go, or Odin — and
-now **Android APKs/AABs from the same project**, without a second frontend
-pipeline.
+Build fast, compact, cross-platform desktop apps with TypeScript, Zig, Rust, Go,
+or Odin.
 
-This repository tracks [blackboardsh/electrobun](https://github.com/blackboardsh/electrobun)
-and adds an Android target: the existing `electrobun.config.ts`, `build.views`
-and `build.copy` entries are packaged into a generated Kotlin host that loads the
-frontend in the system WebView and runs the app's main process on Bun for
-`arm64-v8a`.
+[**Quick start**](https://docs.electrobun.dev/electrobun/guides/quick-start/) ·
+[Documentation](https://docs.electrobun.dev/electrobun/) ·
+[**Sponsor Electrobun**](https://github.com/sponsors/YoavCodes)
 
-[**Get started**](#get-started) ·
-[**Android build**](#android) ·
-[**Hosted docs**](https://mainer4ik.github.io/electrobun-android/electrobun/) ·
-[**Installers**](https://mainer4ik.github.io/electrobun-android/installers/) ·
-[**Upstream**](https://github.com/blackboardsh/electrobun)
+- **[Electrobun Cloud](https://electrobun.dev/cloud/)** — Publish updates from CI and see which app versions people use on each platform. [Compare plans](https://electrobun.dev/pricing/).
+- **[App Directory](https://apps.electrobun.dev/)** — Explore apps built with Electrobun or [list yours for free](https://apps.electrobun.dev/).
+- **[Enterprise Support](https://electrobun.dev/enterprise/)** — Get priority review for bug reports and feature requests on any plan.
+
+You can ship updates from [any static HTTPS host](https://docs.electrobun.dev/electrobun/guides/updates/#static-release-hosting)
+or use [Managed Deploys](https://docs.electrobun.dev/electrobun/guides/managed-deploys/).
+[Insights](https://docs.electrobun.dev/electrobun/guides/insights/) works with either option.
+Already shipping? See the [migration guide](https://docs.electrobun.dev/electrobun/guides/migrate-to-managed-deploys/).
+
+[![CI powered by Namespace](https://namespace.so/oss/badge.svg)](https://namespace.so/github-actions/?utm_source=oss&utm_campaign=electrobun)
+[![CI powered by Blacksmith](https://img.shields.io/badge/CI%20powered%20by-Blacksmith-black)](https://www.blacksmith.sh/)
+
+## Sponsors and backers
+
+<!-- electrobun:sponsors:start -->
+<!-- electrobun:sponsors:end -->
+
+Thank you to [our backers](https://github.com/blackboardsh/electrobun/blob/main/BACKERS.md)
+and everyone who supports Electrobun privately. [Sponsor Electrobun on GitHub](https://github.com/sponsors/YoavCodes)
+to help fund bug fixes, cross-platform testing, and documentation.
 
 ## Get started
 
-This fork is built from source; the published `electrobun` npm package does not
-contain the Android target.
-
-**1. Install Hutch** (the native build/workspace CLI) on macOS or Linux:
+Install Hutch on **macOS or Linux**:
 
 ```sh
-curl -fsSL https://mainer4ik.github.io/electrobun-android/install.sh | sh
+curl -fsSL https://artifacts.electrobun.dev/hutch/install.sh | sh
 ```
 
-Or on Windows PowerShell:
+Or on **Windows PowerShell**:
 
 ```powershell
-& ([scriptblock]::Create((irm https://mainer4ik.github.io/electrobun-android/install.ps1)))
+& ([scriptblock]::Create((irm https://artifacts.electrobun.dev/hutch/install.ps1)))
 ```
 
-This fork's installers are mirrored on GitHub Pages (see `site/`); they fetch the
-signed Hutch release artifacts from `hutch.blackboard.sh`.
-
-Restart your terminal if `hutch` is not found.
-
-**2. Clone and build this fork:**
+Then open the template picker. Restart your terminal first if `hutch` isn't found.
 
 ```sh
-git clone https://github.com/MAINER4IK/electrobun-android.git
-cd electrobun-android/package
+hutch electrobun init
+```
+
+Already use Bun or npm? You can start with either command instead:
+
+```sh
+bunx electrobun init
+# or
+npx electrobun init
+```
+
+Choose a template, then follow the
+[Quick Start](https://docs.electrobun.dev/electrobun/guides/quick-start/#run-the-app)
+to run your app.
+
+## What is Electrobun?
+
+Electrobun aims to be a complete **solution-in-a-box** for building, updating, and shipping fast, compact, cross-platform desktop applications written in TypeScript.
+The [Hello Spark preview](templates/spark-hello-world) is the first starter in the Spark-enabled catalog. Use a matching Hutch and Electrobun devkit to build an AssemblyScript main process with native GPU UI, Thunder and Thumper.
+
+Hutch is the native build and workspace CLI. Bun is Electrobun's default JavaScript runtime. Cottontail is an experimental JSC-based alternative. Electrobun's platform layer combines Zig, Objective-C, and C++.
+
+Explore [Electrobun](https://electrobun.dev/electrobun/) and read the
+[documentation](https://docs.electrobun.dev/electrobun/) for API references,
+guides, and examples.
+
+Published templates include the Electrobun version they were tested with. Hutch
+manages the SDKs and toolchains needed to build them. See the
+[Hutch guide](https://docs.electrobun.dev/electrobun/guides/hutch/) for
+project configuration and version management.
+
+Hutch's built-in npm-compatible resolver installs JavaScript dependencies by
+default and writes `hutch.lock`; `hutch pm exec` runs project-local package
+binaries. A project's `hutch.config.ts` may instead select npm, Bun, pnpm, Yarn,
+or a custom executable, and Hutch delegates package operations to that explicit
+choice. Package management is independent of whether the app's main process
+runs on Cottontail or Bun.
+
+Don't miss our:
+- self-extracting bundles that use Zstandard compression for compact distributables
+- a Zig-optimized BSDIFF implementation that can produce kilobyte-scale updates
+- `bundleCEF` flag to bundle and pin Chromium for those that want that tradeoff of consistency over file size
+- `bundleWGPU` that lets you use Bun Typescript -> WGPU to control a native GPU surface without a webview
+- Our Three.js and Babylon.js adapters that work directly in the Bun main process
+- Our `<electrobun-webview>` and `<electrobun-wgpu>` HTML elements that let you composite isolated webviews and native GPU surfaces into your UIs
+- so much more.
+
+**Project Goals**
+
+- Write typescript for the main process and webviews without having to think about it.
+- Isolation between main and webview processes with fast, typed, easy to implement RPC between them.
+- Small self-extracting app bundles when using the system webview
+- Small updates that use binary patches before falling back to a compressed full download
+- Provide everything you need in one tightly integrated workflow to start writing code in 5 minutes and distribute in 10.
+
+## Develop with Dash
+
+[Dash](https://electrobun.dev/dash/) is an optional workspace built with
+Electrobun. Connect your macOS, Windows, or Linux machines with Dash Desktop,
+then use [Dash Web](https://dash.electrobun.dev/) to access their files, Git,
+terminals, and coding agents from your browser. You can manage apps directly in
+[Electrobun Cloud](https://cloud.electrobun.dev/apps) with any editor or CI setup.
+
+## Apps Built with Electrobun
+
+- [Dash](https://electrobun.dev/dash/) - desktop workspace for files, terminals, scripts, models, and agents across your machines
+- [24agents](https://github.com/jhsu/24agents) - Hyperprompter
+- [act-track-ai](https://github.com/IrdanGu/act-track-ai) - personal desktop productivity tracker
+- [Agents Council](https://github.com/MrLesk/agents-council) - agent-to-agent MCP communication tool for feedback requests
+- [ai-wrapped](https://github.com/gulivan/ai-wrapped) - Wrapped-style desktop dashboard for your AI coding agent activity
+- [Audio TTS](https://github.com/blackboardsh/audio-tts) - desktop text-to-speech app using Qwen3-TTS for voice design, cloning, and generation
+- [aueio-player-desktop](https://github.com/tuomashatakka/aueio-player-desktop) - beautiful, minimal cross-platform audio player
+- [bestdiff](https://github.com/tesmond/bestdiff) - a git diff checker with curved connectors
+- [burns](https://github.com/l3wi/burns) - a Smithers manager
+- [cbx-tool](https://github.com/jebin2/cbx-tool) - desktop app for reading and editing comic book archives (.cbz/.cbr)
+- [codlogs](https://github.com/tobitege/codlogs) - search and export local Codex sessions via CLI or desktop app
+- [Codex Agents Composer](https://github.com/MrLesk/codex-agents-composer) - desktop app for managing your Codex agents and their skills
+- [codex-devtools](https://github.com/gulivan/codex-devtools) - desktop inspector for Codex session data; browse conversations, search messages, and analyze agent activity
+- [Cropped](https://www.cropped.app/) - desktop app for resizing, compressing, and cropping images and videos locally
+- [Deskdown](https://github.com/guarana-studio/deskdown) - transform any web address into a desktop app in under 20 seconds
+- [Dictate](https://github.com/siddhantparadox/dictate) - Windows dictation app with local and BYOK cloud transcription
+- [dev-3.0](https://github.com/h0x91b/dev-3.0) - helps you not get lost while managing multiple AI agents across projects
+- [DOOM](https://github.com/blackboardsh/electrobun-doom) - DOOM implemented in 2 ways: bun -> (c doom -> bundled wgpu) and (full ts port bun -> bundled wgpu)
+- [dotlock](https://github.com/tsconfigdotjson/dotlock) - macOS desktop app for managing `.env` files across your projects
+- [electrobun-pdf](https://github.com/GijungKim/electrobun-pdf) - local-first PDF & DOCX editor for opening, annotating, and exporting documents without leaving your machine
+- [electrobun-rms](https://github.com/khanhthanhdev/electrobun-rms) - fast Electrobun desktop app template with React, Tailwind CSS, and Vite
+- [FLACK](https://github.com/BLCK-B/FLACK) - local audio player for Windows
+- [gloomberb](https://gloom.sh) - financial terminal for the rest of us
+- [golb](https://github.com/chrisdadev13/golb) - desktop AI coding workspace built with React, Vite, and Tailwind
+- [GOG Achievements GUI](https://github.com/timendum/gog-achievements-gui) - desktop app for managing GOG achievements
+- [groov](https://github.com/laurenzcodes/groov) - desktop audio deck monitor
+- [Guerilla Glass](https://github.com/okikeSolutions/guerillaglass) - open-source cross-platform creator studio for fast Record -> Edit -> Deliver workflows
+- [Invoke](https://getinvoke.com) - macOS UI automation & shortcut platform
+- [Marginalia](https://github.com/lars-hoeijmans/Marginalia) - a simple note taking app
+- [MarkBun](https://github.com/xiaochong/markbun) - fast, beautiful, Typora-like markdown desktop editor
+- [md-browse](https://github.com/needle-tools/md-browse) - a markdown-first browser that converts web pages to clean markdown
+- [moop](https://github.com/zrubinrattet/moop/) - desktop app for batch image optimization for the web
+- [Oursum](https://github.com/CarthyWorks/oursum) - private, offline-first personal expense tracker for importing, categorizing, and splitting transactions
+- [Patchline](https://github.com/adwaithks/Patchline) - lightweight desktop Git client for reading patches and line diffs, then staging and committing changes
+- [peekachu](https://github.com/needle-tools/peekachu) - password manager for AIs; store secrets in your OS keychain and scrub output so AI assistants never see actual values
+- [PiBun](https://github.com/khairold/pibun) - desktop GUI for the Pi coding agent with chat, terminal, git integration, and plugin system
+- [qCodelicious](https://github.com/rafaelsouzars/qcodelicious) - a simple code editor
+- [Quiver](https://ataraxy-labs.github.io/quiver/) - desktop app for GitHub PR reviews, merge conflict resolution, and AI commit messages
+- [Sideleaf](https://sideleaf.xyz/) - simple Markdown and text editor with previews and notes
+- [StoryForge](https://github.com/StoryForgeApp/StoryForge) - desktop app for Vintage Story players to switch between game versions, modpacks, servers, and accounts
+- [tokenpass-desktop](https://github.com/b-open-io/tokenpass-desktop) - desktop app that runs the Sigma Identity stack locally for Bitcoin-backed authentication
+- [Toonflow](https://github.com/HBAI-Ltd/Toonflow-app) - AI video creation app with scriptwriting, storyboarding, and image and video generation on an infinite canvas
+- [VibesOS](https://github.com/popmechanic/VibesOS) - A GUI for Claude Code that makes it easy to vibe code simple, un-hackable apps
+- [VoiceVault](https://github.com/PJH720/VoiceVault) - AI-powered voice recorder with transcription, summarization, and RAG search
+- [warren](https://github.com/Loa212/warren) - open-source, peer-to-peer terminal mesh for accessing your machines from any device without SSH keys or config files
+- [whatsapp-reminder](https://github.com/FatahChan/whatsapp-reminder) - managed scheduled WhatsApp messages
+
+### Video Demos
+
+[![Audio TTS Demo](https://img.youtube.com/vi/Z4dNK1d6l6E/maxresdefault.jpg)](https://www.youtube.com/watch?v=Z4dNK1d6l6E)
+
+[![Co(lab) Demo](https://img.youtube.com/vi/WWTCqGmE86w/maxresdefault.jpg)](https://www.youtube.com/watch?v=WWTCqGmE86w)
+
+[![DOOM Demo](https://github.com/user-attachments/assets/6cc5f04a-6d97-4010-b65f-3f282d32590c)](https://x.com/YoavCodes/status/2028499038148903239?s=20)
+
+## Star History
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/blackboardsh/electrobun/main/.github/assets/star-history-v1.jpg" alt="Electrobun star history four weeks after the v1 launch">
+  <br>
+  <em>star history 4 weeks after v1 launch</em>
+</p>
+
+## Contributing
+Electrobun is one piece of a vision I'm building. I'm optimizing for focus and execution. Issues and PRs can be used to share ideas, but there should be no expectation that I will review, respond to, or merge them.
+
+Ways to get involved:
+
+- Read the [Contribution guidelines](https://github.com/blackboardsh/electrobun/blob/main/CONTRIBUTING.md)
+- Follow us on X for updates <a href="https://twitter.com/GetElectrobun">@GetElectrobun</a> and <a href="https://twitter.com/YoavCodes">@YoavCodes</a> or on bluesky <a href="https://bsky.app/profile/yoav.codes">@yoav.codes</a>
+- Join the conversation on <a href="https://discord.gg/ueKE4tjaCE">Discord</a>
+- Create and participate in Github issues and discussions
+- Let me know what you're building with Electrobun
+
+## Development Setup
+Building apps with Electrobun is as easy as installing Hutch and running `hutch electrobun init`.
+
+**This section is for building Electrobun from source locally in order to contribute fixes to it.**
+
+### Prerequisites
+
+Install Hutch globally before building Electrobun:
+
+```bash
+curl -fsSL https://artifacts.electrobun.dev/hutch/install.sh | sh
+```
+
+On Windows PowerShell:
+
+```powershell
+& ([scriptblock]::Create((irm https://artifacts.electrobun.dev/hutch/install.ps1)))
+```
+
+**macOS:**
+- Xcode command line tools
+- cmake (install via homebrew: `brew install cmake`)
+
+**Windows:**
+- Visual Studio Build Tools or Visual Studio with C++ development tools
+- cmake
+
+**Linux:**
+- build-essential package
+- cmake
+- webkit2gtk and GTK development packages
+
+On Ubuntu/Debian based distros: `sudo apt install build-essential cmake pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libpipewire-0.3-dev librsvg2-dev`
+
+Linux applications also require the corresponding GTK 3, WebKitGTK 4.1,
+Ayatana AppIndicator, and librsvg runtime packages on end-user systems. See the
+[cross-platform development guide](https://docs.electrobun.dev/electrobun/guides/cross-platform-development/#linux-runtime-packages)
+for distro-specific install commands. The launcher reports the exact missing
+shared library when these dependencies are unavailable.
+Wayland screen-region capture additionally requires a working desktop portal,
+PipeWire, and the `libpipewire-0.3.so.0` runtime library (provided by
+`libpipewire-0.3-0`, or `libpipewire-0.3-0t64` on newer Ubuntu/Debian releases).
+
+### First-time Setup
+
+```bash
+git clone --recurse-submodules https://github.com/blackboardsh/electrobun.git
+cd electrobun/package
 npm ci
-hutch dev:clean   # first time only
-hutch dev         # builds package/dist and runs Kitchen against the local devkit
-```
-
-**3. Run a template against the local build:**
-
-```sh
-hutch dev:template hello-world
-```
-
-The desktop workflow is unchanged. To build apps, point a project at this
-checkout with Hutch (see [Project ownership](https://github.com/MAINER4IK/electrobun-android/blob/main/docs/src/content/docs/electrobun/guides/project-ownership.mdx)).
-
-## Android
-
-Android builds reuse the project's existing config. A project without
-`build.android` still builds exactly as before for desktop, so the target is
-opt-in.
-
-```bash
-# from the repository root; <project> is any Electrobun app directory
-bun package/src/mobile/cli.ts android build --apk  --root=<project>
-bun package/src/mobile/cli.ts android build --aab  --root=<project> --backend=gradle --mode=release
-bun package/src/mobile/cli.ts android run        --root=<project> --device=<adb-serial>
-bun package/src/mobile/cli.ts android dev        --root=<project>   # install + hot reload + logcat
-bun package/src/mobile/cli.ts android doctor                        # SDK / Kotlin / NDK / adb status
-```
-
-- Artifacts: `<project>/artifacts/android/*.apk|*.aab` (debug-signed by default;
-  release signing is configured through `ELECTROBUN_ANDROID_*` variables).
-- Generated Gradle project and web payload: `<project>/build/mobile`.
-- Defaults: `packageId` from `app.identifier`, `minSdk 24`, `targetSdk 36`,
-  `arm64-v8a`, backend `auto` (bundled toolchain, Gradle when available).
-- The Bun main process runs from `lib/arm64-v8a/libbun.so`; views load in the
-  system WebView and talk to Bun through the injected bridge
-  (`window.electrobun.mobile`). Desktop `Electroview`/RPC code keeps working on
-  Android through the same API.
-
-Android requirements:
-
-- Android SDK + NDK (verified with NDK `28.2.13676358`), JDK 17, Kotlin
-  (Android Studio's `kotlinc` is detected automatically);
-- Zig 0.17.0 for `libElectrobunCore.so` — `ELECTROBUN_ZIG`,
-  `package/vendors/zig`, or `%USERPROFILE%\.electrobun-tools\zig-0.17.0\zig.exe`;
-- Bun's Android runtime
-  [`bun-linux-aarch64-android`](https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-aarch64-android.zip)
-  at `<project>/build/mobile/runtime/arm64-v8a/bun` or `ELECTROBUN_BUN_ANDROID`.
-
-Verified locally on a Realme RMX3472 (Android 16, arm64): install/launch, WebView
-UI, timer/RPC round-trip, session persistence and logcat. The `android` job in
-`.github/workflows/release.yml` mirrors the same commands next to the desktop
-build matrix, so the debug APK and release AAB are built for the same release ref
-and published with the other release assets. Its hosted jobs have not run on
-GitHub yet.
-
-## What this fork adds
-
-- `package/src/mobile` — Android CLI, project generator, build backends, signing,
-  diagnostics, dev server with `adb reverse` and hot reload, 18 test files.
-- Kotlin host — system WebView, JavaScript bridge, SAF document access, native
-  plugins, lifecycle, deep links.
-- SDK adaptation — `IS_ANDROID` paths, host bridge transport, notifications,
-  file dialogs, `Android` plugin API, `app.getLaunchUrls()`, new load events.
-- Native core — NDK libc configuration, bionic `sigaction` guard, SELinux-safe
-  atomic spool writes; Android-specific updater guards.
-- Docs and CI — the Mobile (Android) guide and the `Android` workflow.
-- Desktop behavior is unchanged: Android code paths are selected only for
-  `process.platform === "android"` (or `ELECTROBUN_HOST_BRIDGE=1`).
-
-## Documentation
-
-The docs are built from this repository and published to GitHub Pages:
-[**mainer4ik.github.io/electrobun-android/electrobun/**](https://mainer4ik.github.io/electrobun-android/electrobun/).
-
-Sources live under
-[`docs/src/content/docs/electrobun`](https://github.com/MAINER4IK/electrobun-android/tree/main/docs/src/content/docs/electrobun):
-
-- [Quick start](https://mainer4ik.github.io/electrobun-android/electrobun/guides/quick-start/)
-- [Mobile (Android)](https://mainer4ik.github.io/electrobun-android/electrobun/guides/mobile/)
-- [Hutch](https://mainer4ik.github.io/electrobun-android/electrobun/guides/hutch/)
-- [Cross-platform development](https://mainer4ik.github.io/electrobun-android/electrobun/guides/cross-platform-development/)
-- [API reference](https://mainer4ik.github.io/electrobun-android/electrobun/apis/)
-
-## Tests
-
-```bash
-# from /package
-hutch test:mobile    # Android pipeline unit tests
-hutch test:unit      # full unit suite (includes src/mobile)
-```
-
-## Platform support
-
-| Target | Status |
-|---|---|
-| macOS 14+ (Apple Silicon and Intel x64) | Official (upstream) |
-| Windows 11+ x64 | Official (upstream) |
-| Windows 11+ ARM64 | Beta (upstream) |
-| Ubuntu 24.04+ | Official (upstream) |
-| Other Linux distros (gtk3, webkit2gtk-4.1) | Community (upstream) |
-| Android 7+ (API 24) arm64-v8a (`build.android`) | Fork addition, verified on Android 16 |
-
-## Development setup
-
-This section is for building the fork from source. All commands run from
-`package/`.
-
-```bash
-cd electrobun-android/package
-
-# Build the local devkit and launch Kitchen against it
-hutch dev
-
-# Run one repository template against the same local dist
-hutch dev:template hello-world
-
-# Fresh start
 hutch dev:clean
 ```
 
-The first Hutch install is global. With sibling `jsc`, `cottontail`, `dash-cloud`
-and `electrobun` checkouts, `hutch dev --local` also builds and selects the local
-JSC, Cottontail and Hutch layers.
-
-Additional commands, run from `package/`:
-
-- `hutch build:dev` — build Electrobun in development mode
-- `hutch build:release` — build in release mode
-- `hutch test:mobile` — Android pipeline tests
-- `hutch check:release` — release validation
-
-**Debugging on macOS:** `lldb <path-to-bundle>/Contents/MacOS/launcher`, then
-`run`.
-
-## Staying in sync with upstream
-
-This fork is currently based on Electrobun [`2.0.9-beta.36`](https://github.com/blackboardsh/electrobun/commit/d09ac67e837d17d9536db1762b9ab3cea62814fe).
-This update adds the desktop [Spark SDK and templates](templates/spark-hello-world),
-per-window Thunder scenes, and fixes for native WebView layout, focus, and
-notification callbacks. Spark's desktop features do not change the Android
-target's Bun and system WebView runtime.
+### Development Workflow
 
 ```bash
-git remote add upstream https://github.com/blackboardsh/electrobun.git
-git fetch upstream
-git merge upstream/main
+# All commands are run from the /package directory
+cd electrobun/package
+
+# After making changes to source code
+hutch dev
+
+# Exercise one repository template against the same local package/dist
+hutch dev:template hello-world
+
+# If you need a completely fresh start
+hutch dev:clean
 ```
 
-Issues and discussions about the Android target belong in
-[this repository](https://github.com/MAINER4IK/electrobun-android/issues); the
-desktop framework itself is maintained upstream by
-[Blackboard](https://blackboard.sh).
+`hutch dev` builds `package/dist` and runs Kitchen against that local
+Electrobun devkit. Running `hutch dev` directly from `kitchen/` continues to
+use the Electrobun version pinned in `kitchen/hutch.config.ts`.
 
-## License
+`hutch dev:template <template-name>` builds the same local devkit, runs the
+template's configured dependency installation, and starts its `dev` task against
+those local bytes. Repository templates stay unpinned for this workflow; the
+release publisher injects the shipped Electrobun version into each staged
+template archive.
 
-MIT — see [LICENSE](https://github.com/MAINER4IK/electrobun-android/blob/main/LICENSE).
-Electrobun is created and maintained by Blackboard Technologies Inc.; this fork
-keeps the upstream code and adds the Android target.
+The native build generates `package/src/native/compile_flags.txt` from the
+compiler flags resolved for the current machine. clangd-compatible editors
+discover it automatically; rerun the build after changing native dependencies
+or system toolchains.
+
+With sibling `jsc`, `cottontail`, `dash-cloud`, and `electrobun` checkouts, use
+`--local` to additionally build and select the local JSC, Cottontail, and Hutch
+layers:
+
+```bash
+hutch dev --local
+```
+
+The first Hutch is globally installed. Stack preparation explicitly selects the
+completed local Hutch engine and Cottontail build for the remainder of the
+command.
+
+### Additional Commands
+
+All commands are run from the `/package` directory:
+
+- `hutch dev:canary` - Build and run kitchen sink in canary mode
+- `hutch dev:template <template-name>` - Build and run one template against the local devkit
+- `hutch build:dev` - Build Electrobun in development mode
+- `hutch build:release` - Build Electrobun in release mode
+
+### Debugging
+
+**macOS:** Use `lldb <path-to-bundle>/Contents/MacOS/launcher` and then `run` to debug release builds
+
+## Platform Support
+
+| OS | Status |
+|---|---|
+| macOS 14+ (Apple Silicon and Intel x64) | Official |
+| Windows 11+ x64 | Official |
+| Windows 11+ ARM64 | Beta |
+| Ubuntu 24.04+ | Official |
+| Other Linux distros (gtk3, webkit2gtk-4.1) | Community |
+| Raspberry Pi | Unofficial fork: [kortexa-ai/electrobun (linux-wpe)](https://github.com/kortexa-ai/electrobun/tree/kortexa/linux-wpe) — follow the author [@francip](https://x.com/francip/status/2050149256053539059?s=20) |
+
+Windows ARM64 supports JavaScript, Zig, Rust, and Go main processes with the
+system webview or CEF. Odin is currently unavailable on this target.

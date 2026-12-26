@@ -22,8 +22,6 @@ export const ARTIFACT_INDEX_SCHEMA_VERSION = 1;
 
 const archivePattern =
 	/^electrobun-(core|cef)-(darwin|linux|win)-(arm64|x64)\.tar\.gz$/;
-const androidAssetPattern =
-	/^electrobun-android-(debug\.apk|release\.aab)$/;
 const defaultExpectedPlatforms = [
 	"linux-arm64",
 	"linux-x64",
@@ -201,16 +199,8 @@ export function createArtifactIndex(options) {
 
 	const archives = new Map();
 	let sparkBrowser;
-	const android = {};
 	for (const path of walkFiles(artifactRoot)) {
 		const name = basename(path);
-		const androidMatch = androidAssetPattern.exec(name);
-		if (androidMatch) {
-			const kind = androidMatch[1].endsWith(".apk") ? "apk" : "aab";
-			if (android[kind]) fail(`duplicate Android ${kind} asset`);
-			android[kind] = path;
-			continue;
-		}
 		if (name === "electrobun-spark-browser.tar.gz") {
 			if (sparkBrowser) fail("duplicate Spark browser kit");
 			sparkBrowser = descriptor(path, releaseUrl);
@@ -226,9 +216,6 @@ export function createArtifactIndex(options) {
 		archives.set(key, entry);
 	}
 	if (archives.size === 0) fail(`no Electrobun release archives found in ${artifactRoot}`);
-	if (Boolean(android.apk) !== Boolean(android.aab)) {
-		fail("Android release requires both the debug APK and release AAB assets");
-	}
 
 	const expected = [...(options.expectedPlatforms ?? defaultExpectedPlatforms)].sort();
 	const actual = [...archives.keys()].sort();
@@ -264,14 +251,6 @@ export function createArtifactIndex(options) {
 		devkit: { manifest: "native-devkit.json", schemaVersion: 1 },
 		abi: releaseIdentity.abi,
 		...(sparkBrowser ? { sparkBrowser } : {}),
-		...(android.apk
-			? {
-					android: {
-						apk: descriptor(android.apk, releaseUrl),
-						aab: descriptor(android.aab, releaseUrl),
-					},
-				}
-			: {}),
 		platforms,
 	};
 }

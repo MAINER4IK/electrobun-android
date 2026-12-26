@@ -101,29 +101,21 @@ test("indexes exact-version core and optional CEF assets by devkit target", () =
 	}
 });
 
-test("indexes Android debug APK and release AAB together", () => {
+test("ignores Android APK and AAB files outside the desktop release assets", () => {
 	const root = fixture();
 	try {
-		const apk = "apk-bytes";
-		const aab = "aab-bytes";
-		writeFileSync(join(root, "electrobun-android-debug.apk"), apk);
-		writeFileSync(join(root, "electrobun-android-release.aab"), aab);
+		writeFileSync(join(root, "electrobun-android-debug.apk"), "apk-bytes");
+		writeFileSync(join(root, "electrobun-android-release.aab"), "aab-bytes");
 		const index = create(root);
-		const url = `https://github.com/blackboardsh/electrobun/releases/download/v${version}`;
-		assert.deepEqual(index.android, {
-			apk: {
-				url: `${url}/electrobun-android-debug.apk`,
-				size: apk.length,
-				sha256: createHash("sha256").update(apk).digest("hex"),
-			},
-			aab: {
-				url: `${url}/electrobun-android-release.aab`,
-				size: aab.length,
-				sha256: createHash("sha256").update(aab).digest("hex"),
-			},
-		});
-		rmSync(join(root, "electrobun-android-release.aab"));
-		assert.throws(() => create(root), /requires both the debug APK and release AAB/);
+		assert.equal(index.android, undefined);
+		assert.deepEqual(Object.keys(index).sort(), [
+			"abi",
+			"devkit",
+			"platforms",
+			"product",
+			"schemaVersion",
+		]);
+		assert.deepEqual(Object.keys(index.platforms).sort(), ["linux-x64", "macos-arm64"]);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

@@ -165,9 +165,7 @@ function productDescriptors(index, version, releaseUrl) {
 		descriptors.push(descriptor(index.sparkBrowser, "Spark browser kit", "electrobun-spark-browser.tar.gz", releaseUrl));
 	}
 	if (index.android !== undefined) {
-		const android = exactKeys(index.android, ["aab", "apk"], `${ELECTROBUN_INDEX} android`);
-		descriptors.push(descriptor(android.apk, "Android debug APK", "electrobun-android-debug.apk", releaseUrl));
-		descriptors.push(descriptor(android.aab, "Android release AAB", "electrobun-android-release.aab", releaseUrl));
+		fail(`${ELECTROBUN_INDEX} android is not a supported release asset`);
 	}
 	for (const key of platformKeys) {
 		const expected = productPlatforms[key];

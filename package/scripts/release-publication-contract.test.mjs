@@ -50,10 +50,10 @@ function validatePublicationContract(source) {
 		/permissions:\n  contents: read\n\n$/,
 		"workflow permissions must default to read-only contents",
 	);
-	const checkoutSteps = stepsUsingPattern(source, /^actions\/checkout@/);
-	assert.equal(checkoutSteps.length, 8, "every release job checkout is audited");
+	const checkoutSteps = stepsUsingPattern(source, /^(?:actions|useblacksmith)\/checkout@/);
+	assert.equal(checkoutSteps.length, 7, "every release job checkout is audited");
 	for (const checkout of checkoutSteps) {
-		assert.match(checkout, /^      - uses: actions\/checkout@\S+$/m);
+		assert.match(checkout, /^      - uses: (?:actions|useblacksmith)\/checkout@\S+$/m);
 		assert.match(
 			checkout,
 			/^          persist-credentials: false$/m,
@@ -303,6 +303,8 @@ function validatePublicationContract(source) {
 	);
 	assert.match(createDraft, /^          fail_on_unmatched_files: true$/m);
 	assert.match(createDraft, /^          overwrite_files: true$/m);
+	assert.doesNotMatch(createDraft, /\.apk|\.aab|android/i, "Android bundles must not be published as release assets");
+	assert.doesNotMatch(source, /^  android:$/m, "Android builds must not run inside the release workflow");
 
 	assert.match(
 		verifyDraft,
@@ -631,7 +633,6 @@ function validateReleaseTestGates(source) {
 	const vm = job(source, "test-vm");
 	const uiCore = job(source, "ui-core");
 	const warren = job(source, "warren");
-	const android = job(source, "android");
 	const smoke = job(source, "desktop-smoke");
 	const dependencies = (body) => {
 		const match = body.match(/^    needs: \[([^\]]+)\]$/m);
@@ -645,7 +646,7 @@ function validateReleaseTestGates(source) {
 	assert.ok(dependencies(release).includes("test-vm"), "publication must wait for VM tests");
 	assert.ok(dependencies(release).includes("ui-core"), "publication must wait for UI engine tests");
 	assert.ok(dependencies(release).includes("warren"), "publication must wait for Warren DOM and browser tests");
-	assert.ok(dependencies(release).includes("android"), "publication must wait for Android APK and AAB builds");
+	assert.ok(!dependencies(release).includes("android"), "publication must not depend on Android builds");
 	assert.ok(dependencies(smoke).includes("npm-publish"), "desktop smoke must wait for npm");
 	assert.ok(dependencies(smoke).includes("publish-templates"), "desktop smoke must wait for templates");
 	assert.match(vm, /uses: \.\/\.github\/workflows\/test-vm\.yml/);
@@ -654,21 +655,6 @@ function validateReleaseTestGates(source) {
 	assert.match(uiCore, /uses: \.\/\.github\/workflows\/ui-core\.yml/);
 	assert.match(warren, /uses: \.\/\.github\/workflows\/warren\.yml/);
 	assert.match(smoke, /uses: \.\/\.github\/workflows\/desktop-smoke\.yml/);
-	for (const [label, artifact] of [["debug APK", "electrobun-android-apk"], ["release AAB", "electrobun-android-aab"]]) {
-		assert.match(android, new RegExp(`^            artifact_name: ${artifact}$`, "m"), `release must build the Android ${label}`);
-	}
-	assert.match(android, /^            artifact_file: electrobun-android-debug\.apk$/m);
-	assert.match(android, /^            artifact_file: electrobun-android-release\.aab$/m);
-	assert.match(
-		android,
-		/^    runs-on: \$\{\{ matrix\.runner == 'ubuntu-24\.04' && 'blacksmith-4vcpu-ubuntu-2404' \|\| matrix\.runner \}\}$/m,
-		"Android builds must run on the Blacksmith Ubuntu 24.04 runner",
-	);
-	assert.match(
-		android,
-		/^          ref: \$\{\{ github\.event_name == 'workflow_dispatch' && format\('refs\/tags\/\{0\}', github\.event\.inputs\.tag\) \|\| github\.ref \}\}$/m,
-		"Android builds must use the exact release ref",
-	);
 	const buildRef = build.match(/^          ref: (.+)$/m)?.[1];
 	assert.ok(buildRef, "release build must select an exact source ref");
 	assert.equal(managed.match(/^          ref: (.+)$/m)?.[1], buildRef, "managed contracts must test the exact release ref");
@@ -723,11 +709,11 @@ test("the reusable Warren gate runs DOM and browser regressions on the requested
 
 test("test gate contract rejects early publication or premature desktop smoke", () => {
 	for (const [before, after] of [
-		["needs: [managed-services, build, test-vm, ui-core, warren, android]", "needs: [build, test-vm, ui-core, warren, android]"],
-		["needs: [managed-services, build, test-vm, ui-core, warren, android]", "needs: [managed-services, build, ui-core, warren, android]"],
-		["needs: [managed-services, build, test-vm, ui-core, warren, android]", "needs: [managed-services, build, test-vm, warren, android]"],
-		["needs: [managed-services, build, test-vm, ui-core, warren, android]", "needs: [managed-services, build, test-vm, ui-core, android]"],
-		["needs: [managed-services, build, test-vm, ui-core, warren, android]", "needs: [managed-services, build, test-vm, ui-core, warren]"],
+		["needs: [managed-services, build, test-vm, ui-core, warren]", "needs: [build, test-vm, ui-core, warren]"],
+		["needs: [managed-services, build, test-vm, ui-core, warren]", "needs: [managed-services, test-vm, ui-core, warren]"],
+		["needs: [managed-services, build, test-vm, ui-core, warren]", "needs: [managed-services, build, ui-core, warren]"],
+		["needs: [managed-services, build, test-vm, ui-core, warren]", "needs: [managed-services, build, test-vm, warren]"],
+		["needs: [managed-services, build, test-vm, ui-core, warren]", "needs: [managed-services, build, test-vm, ui-core]"],
 		["  build:\n    needs: [managed-services]", "  build:"],
 		["  test-vm:\n    needs: [managed-services]", "  test-vm:"],
 		["run: hutch run test:managed-services", "run: hutch --version"],
@@ -1422,7 +1408,7 @@ test("Spark launch runners check out the Windows archive action and its tooling"
 	const setup = namedStep(launch, "Set up native Windows archive tooling");
 	assert.match(setup, /uses: \.\/\.github\/actions\/setup-windows-tar/);
 	const checkout = launch.slice(0, launch.indexOf("      - name: Set up native Windows archive tooling"));
-	assert.match(checkout, /uses: actions\/checkout@/);
+	assert.match(checkout, /uses: (?:actions|useblacksmith)\/checkout@/);
 	if (checkout.includes("sparse-checkout:")) {
 		for (const path of [".github/actions", "scripts", "package/scripts"]) {
 			assert.ok(checkout.split("\n").some(line => line.trim() === path), "Missing " + path);

@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.runners == 'windows-x64' && '[{"runner":"windows-2025","arch":"x64"}]' || inputs.runners == 'windows-arm64' && '[{"runner":"windows-11-arm","arch":"arm64"}]' || '[{"runner":"windows-2025","arch":"x64"},{"runner":"windows-11-arm","arch":"arm64"}]') }}
+        include: ${{ fromJSON(inputs.runners == 'windows-x64' && '[{"runner":"blacksmith-2vcpu-windows-2025","arch":"x64"}]' || inputs.runners == 'windows-arm64' && '[{"runner":"windows-11-arm","arch":"arm64"}]' || '[{"runner":"blacksmith-2vcpu-windows-2025","arch":"x64"},{"runner":"windows-11-arm","arch":"arm64"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:

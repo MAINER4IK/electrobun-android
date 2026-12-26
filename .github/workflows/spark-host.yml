@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   linux:
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -27,7 +27,7 @@ jobs:
         run: sh package/src/hop/native/test-linux.sh
 
   webkitgtk:
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
@@ -54,7 +54,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: windows-2022, arch: x64 }
+          - { runner: blacksmith-2vcpu-windows-2025, arch: x64 }
           - { runner: windows-11-arm, arch: arm64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10

@@ -41,10 +41,8 @@ jobs:
           - { runner: windows-2022, platform: windows-x64 }
           - { runner: windows-11-arm, platform: windows-arm64 }
     # Keep logical matrix targets stable for test selection and artifact names.
-    # Linux, ARM macOS, and x64 Windows use Namespace; Intel macOS and ARM Windows use GitHub.
-    # Separate UI caches prevent unrelated concurrent jobs from replacing the
-    # warm compiler cache; the stable tag also survives release-tag changes.
-    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'namespace-profile-linux-x64;overrides.cache-tag=electrobun-linux-x64-ui-v1' || matrix.runner == 'ubuntu-24.04-arm' && 'namespace-profile-linux-arm;overrides.cache-tag=electrobun-linux-arm64-ui-v1' || matrix.runner == 'macos-26' && 'namespace-profile-macos-arm;overrides.cache-tag=electrobun-macos-arm64-ui-v1' || matrix.runner == 'windows-2022' && 'namespace-profile-win-x64;overrides.cache-tag=electrobun-windows-x64-ui-v1' || matrix.runner }}
+    # Supported targets use Blacksmith; unsupported images stay on GitHub.
+    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'blacksmith-4vcpu-ubuntu-2404' || matrix.runner == 'ubuntu-24.04-arm' && 'blacksmith-4vcpu-ubuntu-2404-arm' || matrix.runner == 'macos-26' && 'blacksmith-6vcpu-macos-26' || matrix.runner == 'windows-2022' && 'blacksmith-4vcpu-windows-2025' || matrix.runner }}
     timeout-minutes: 45
     defaults:
       run:
@@ -56,9 +54,9 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
 
-      - name: Keep Namespace macOS desktop awake
+      - name: Keep macOS desktop awake
         if: matrix.runner == 'macos-26' && runner.os == 'macOS' && runner.environment == 'self-hosted'
-        uses: ./.github/actions/namespace-macos-keep-awake
+        uses: ./.github/actions/macos-keep-awake
 
       - uses: actions/setup-node@v6
         with:
@@ -69,25 +67,26 @@ jobs:
         uses: ./.github/actions/setup-windows-tar
 
       # Same pinned version as package/build.ts vendors (ZIG_VERSION).
-      # Retain setup-zig's archive cache on GitHub only. Namespace uses volumes
-      # below, avoiding GitHub's release-tag cache scope and remote transfer.
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.0
-          use-cache: ${{ !startsWith(runner.name, 'nsc-runner-') }}
 
-      - name: Reuse Namespace UI compiler work
-        if: startsWith(runner.name, 'nsc-runner-')
-        uses: ./.github/actions/namespace-ui-cache
+      - name: Cache UI compiler outputs
+        uses: actions/cache@v4
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          path: |
+            package/src/ui-core/.zig-cache
+            ~/.cache/zig
+          key: ui-core-zig-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package/src/ui-core/build.zig', 'package/src/shared/build-dependencies.ts') }}-${{ github.sha }}
+          restore-keys: |
+            ui-core-zig-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Test
         # print which system fonts resolved and the measured image diffs
         env:
           ELECTROBUN_UI_TEST_VERBOSE: "1"
           ELECTROBUN_UI_SNAPSHOTS: ${{ runner.temp }}/ui-panels-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.platform }}
-        run: node ../../../.github/actions/namespace-ui-cache/cache.mjs run test
+        run: zig build test --summary all
 
       # Compare the native full repaint with the actual incremental Wasm
       # engine. This is a portable CPU check, independent of GPU availability.
@@ -111,7 +110,7 @@ jobs:
           node --test --test-concurrency=2 ../browser/gpu-ui/components/*.test.mjs
 
       - name: Build release library
-        run: node ../../../.github/actions/namespace-ui-cache/cache.mjs run library
+        run: zig build -Dtools=false -Doptimize=ReleaseSmall --prefix zig-out-small --summary all
 
       - name: Report library size
         run: |
@@ -124,9 +123,3 @@ jobs:
               echo "| $(basename "$f") | $(wc -c < "$f" | tr -d ' ') |"
             done
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Record successful UI compiler cache
-        if: success() && startsWith(runner.name, 'nsc-runner-')
-        env:
-          ELECTROBUN_UI_CACHE_REF: ${{ inputs.ref || github.ref }}
-        run: node ../../../.github/actions/namespace-ui-cache/cache.mjs finish

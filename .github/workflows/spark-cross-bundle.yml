@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   bundle:
-    runs-on: namespace-profile-linux-x64
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -59,7 +59,7 @@ jobs:
           - { runner: macos-15-intel, target: macos-x64, arch: x64 }
           - { runner: windows-2022, target: windows-x64, arch: x64 }
           - { runner: windows-11-arm, target: windows-arm64, arch: arm64 }
-    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'namespace-profile-linux-x64' || matrix.runner == 'ubuntu-24.04-arm' && 'namespace-profile-linux-arm' || matrix.runner == 'macos-26' && 'namespace-profile-macos-arm' || matrix.runner == 'windows-2022' && 'namespace-profile-win-x64' || matrix.runner }}
+    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'blacksmith-4vcpu-ubuntu-2404' || matrix.runner == 'ubuntu-24.04-arm' && 'blacksmith-4vcpu-ubuntu-2404-arm' || matrix.runner == 'macos-26' && 'blacksmith-6vcpu-macos-26' || matrix.runner == 'windows-2022' && 'blacksmith-4vcpu-windows-2025' || matrix.runner }}
     env:
       RELEASE_TAG: ${{ inputs.tag }}
       ELECTROBUN_WINDOWS_DESKTOP_BRIDGE: ${{ matrix.runner == 'windows-2022' && '1' || '0' }}
@@ -79,7 +79,7 @@ jobs:
         uses: ./.github/actions/setup-windows-tar
       - name: Keep macOS awake
         if: matrix.runner == 'macos-26' && runner.os == 'macOS' && runner.environment == 'self-hosted'
-        uses: ./.github/actions/namespace-macos-keep-awake
+        uses: ./.github/actions/macos-keep-awake
       - uses: actions/download-artifact@v7
         with:
           name: spark-linux-produced

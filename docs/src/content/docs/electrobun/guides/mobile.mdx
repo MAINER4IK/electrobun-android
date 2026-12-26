@@ -27,9 +27,9 @@ build exactly as before.
 - The **Gradle** backend produced a release AAB locally, unsigned and signed with
   a test keystore, and a release APK signed through `ELECTROBUN_ANDROID_*`
   environment variables. All artifacts passed the structural validation.
-- `.github/workflows/android.yml` mirrors those commands, but the hosted jobs
-  have not run on GitHub yet. Treat CI and [physical-device CI](#continuous-integration)
-  as unverified until the first green run.
+- The `android` job in `.github/workflows/release.yml` mirrors those commands
+  next to the desktop build matrix. The hosted jobs have not run on GitHub yet.
+  Treat CI as unverified until the first green run.
 - The Zig `libElectrobunCore` is compiled for Android `arm64-v8a` or x86_64,
   matching the Bun runtime, verified, packaged into `lib/<abi>/`, and loaded by
   the Bun main process with `bun:ffi`. On the physical device it currently
@@ -683,19 +683,22 @@ silently succeeds.
 
 ### Continuous integration
 
-`.github/workflows/android.yml` has four jobs:
+Android is built by the `android` job in `.github/workflows/release.yml`,
+next to the desktop `build` matrix, and publishes the same release ref. The job
+uses a matrix with one row per artifact:
 
-| Job | Runner | What it does |
+| Matrix target | Runner | What it does |
 | --- | --- | --- |
-| `test` | ubuntu-24.04 | preload payload, typecheck, `bun test src/mobile/__tests__` |
-| `apk` | ubuntu-24.04 | debug APK through the toolchain backend, asserts debug signing and validation |
-| `aab` | ubuntu-24.04 | release AAB through Gradle 8.11.1, asserts an unsigned bundle plus its warning |
-| `device` | self-hosted (`android`) | optional: builds, installs and runs `diag` against a connected phone |
+| `apk` | ubuntu-24.04 | preload payload, typecheck, `bun test src/mobile/__tests__`, debug APK through the toolchain backend; asserts debug signing and validation; uploads `electrobun-android-apk` |
+| `aab` | ubuntu-24.04 | release AAB through Gradle 8.11.1; asserts an unsigned bundle plus its warning; uploads `electrobun-android-aab` |
 
-The APK and AAB jobs build a generated web-only sample
+The matrix rows build a generated web-only sample
 (`.github/actions/android-ci-sample`), so they need neither the Android Bun
-runtime nor an NDK. Dispatch with `device: true` to run the device job. These jobs
-have not run on GitHub yet; the commands are the ones verified locally.
+runtime nor an NDK. They stage `electrobun-android-debug.apk` and
+`electrobun-android-release.aab`; the release job downloads those `electrobun-*`
+artifacts alongside the desktop archives. The new hosted jobs have not run on
+GitHub yet; the commands are the ones verified locally. A connected phone can
+still be tested locally through `android install` and `android diag`.
 
 ### Runtime limitations
 

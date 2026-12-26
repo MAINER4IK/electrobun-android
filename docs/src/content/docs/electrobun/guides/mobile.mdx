@@ -27,10 +27,9 @@ build exactly as before.
 - The **Gradle** backend produced a release AAB locally, unsigned and signed with
   a test keystore, and a release APK signed through `ELECTROBUN_ANDROID_*`
   environment variables. All artifacts passed the structural validation.
-- The separate `.github/workflows/android.yml` workflow mirrors those commands.
-  Android artifacts stay in that workflow and are not published as desktop
-  release assets. The hosted jobs have not run on GitHub yet. Treat CI as
-  unverified until the first green run.
+- Android builds are intentionally kept out of the desktop release workflow.
+  Build APK/AAB artifacts locally with `electrobun android build`; they are not
+  published as GitHub Release assets.
 - The Zig `libElectrobunCore` is compiled for Android `arm64-v8a` or x86_64,
   matching the Bun runtime, verified, packaged into `lib/<abi>/`, and loaded by
   the Bun main process with `bun:ffi`. On the physical device it currently
@@ -684,24 +683,12 @@ silently succeeds.
 
 ### Continuous integration
 
-Android is built by the separate `.github/workflows/android.yml` workflow on
-release tags and manual dispatch. It is intentionally independent from the
-desktop release workflow: APK and AAB files are kept as workflow artifacts only
-and are never attached to GitHub Releases or listed in `electrobun-artifacts.json`.
-The workflow has these jobs:
-
-| Job | Runner | What it does |
-| --- | --- | --- |
-| `test` | blacksmith-4vcpu-ubuntu-2404 | installs dependencies, generates the preload payload, typechecks, and runs `bun test src/mobile/__tests__` |
-| `apk` | blacksmith-4vcpu-ubuntu-2404 | debug APK through the toolchain backend; asserts debug signing and validation; uploads `android-debug-apk` |
-| `aab` | blacksmith-4vcpu-ubuntu-2404 | release AAB through Gradle 8.11.1; asserts an unsigned bundle plus its warning; uploads `android-release-aab` |
-| `device` | self-hosted Android | optional physical-device build, install and diagnostics |
-
-The `apk` and `aab` jobs build a generated web-only sample
-(`.github/actions/android-ci-sample`), so they need neither the Android Bun
-runtime nor an NDK. The new hosted jobs have not run on GitHub yet; the commands
-are the ones verified locally. A connected phone can still be tested locally
-through `android install` and `android diag`.
+Android is intentionally not part of `.github/workflows/release.yml`: desktop
+releases do not build or publish APK/AAB assets, and Android files are not
+listed in `electrobun-artifacts.json`. Build Android artifacts locally with the
+CLI commands above; the commands were verified locally against a connected
+phone. A connected device can then be tested through `android install` and
+`android diag`.
 
 ### Runtime limitations
 

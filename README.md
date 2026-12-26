@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://electrobun.dev/electrobun/"><img src="https://github.com/blackboardsh/electrobun/assets/75102186/8799b522-0507-45e9-86e3-c3cfded1aa7c" alt="Logo" height=170></a>
+  <a href="https://pocketboardsh-technologies-inc.github.io/electrobun-extended/electrobun/"><img src="docs/references/electrobun-logo.png" alt="Logo" height=170></a>
 </p>
 
 <h1 align="center">Electrobun</h1>
@@ -7,18 +7,18 @@
 Build fast, compact, cross-platform desktop apps with TypeScript, Zig, Rust, Go,
 or Odin.
 
-[**Quick start**](https://docs.electrobun.dev/electrobun/guides/quick-start/) ·
-[Documentation](https://docs.electrobun.dev/electrobun/) ·
+[**Quick start**](https://pocketboardsh-technologies-inc.github.io/electrobun-extended/electrobun/guides/quick-start/) ·
+[Documentation](https://pocketboardsh-technologies-inc.github.io/electrobun-extended/electrobun/) ·
 [**Sponsor Electrobun**](https://github.com/sponsors/YoavCodes)
 
 - **[Electrobun Cloud](https://electrobun.dev/cloud/)** — Publish updates from CI and see which app versions people use on each platform. [Compare plans](https://electrobun.dev/pricing/).
 - **[App Directory](https://apps.electrobun.dev/)** — Explore apps built with Electrobun or [list yours for free](https://apps.electrobun.dev/).
 - **[Enterprise Support](https://electrobun.dev/enterprise/)** — Get priority review for bug reports and feature requests on any plan.
 
-You can ship updates from [any static HTTPS host](https://docs.electrobun.dev/electrobun/guides/updates/#static-release-hosting)
-or use [Managed Deploys](https://docs.electrobun.dev/electrobun/guides/managed-deploys/).
-[Insights](https://docs.electrobun.dev/electrobun/guides/insights/) works with either option.
-Already shipping? See the [migration guide](https://docs.electrobun.dev/electrobun/guides/migrate-to-managed-deploys/).
+You can ship updates from [any static HTTPS host](https://pocketboardsh-technologies-inc.github.io/electrobun-extended/electrobun/guides/updates/#static-release-hosting)
+or use [Managed Deploys](https://pocketboardsh-technologies-inc.github.io/electrobun-extended/electrobun/guides/managed-deploys/).
+[Insights](https://pocketboardsh-technologies-inc.github.io/electrobun-extended/electrobun/guides/insights/) works with either option.
+Already shipping? See the [migration guide](https://pocketboardsh-technologies-inc.github.io/electrobun-extended/electrobun/guides/migrate-to-managed-deploys/).
 
 <a href="https://www.blacksmith.sh/"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/references/badges/blacksmith-dark.svg"><img src="docs/references/badges/blacksmith-light.svg" height="28" alt="CI powered by Blacksmith" /></picture></a>
 
@@ -27,7 +27,7 @@ Already shipping? See the [migration guide](https://docs.electrobun.dev/electrob
 <!-- electrobun:sponsors:start -->
 <!-- electrobun:sponsors:end -->
 
-Thank you to [our backers](https://github.com/blackboardsh/electrobun/blob/main/BACKERS.md)
+Thank you to [our backers](https://github.com/Pocketboardsh-Technologies-inc/electrobun-extended/blob/main/BACKERS.md)
 and everyone who supports Electrobun privately. [Sponsor Electrobun on GitHub](https://github.com/sponsors/YoavCodes)
 to help fund bug fixes, cross-platform testing, and documentation.
 
@@ -36,13 +36,13 @@ to help fund bug fixes, cross-platform testing, and documentation.
 Install Hutch on **macOS or Linux**:
 
 ```sh
-curl -fsSL https://artifacts.electrobun.dev/hutch/install.sh | sh
+curl -fsSL https://pocketboardsh-technologies-inc.github.io/electrobun-extended/install.sh | sh
 ```
 
 Or on **Windows PowerShell**:
 
 ```powershell
-& ([scriptblock]::Create((irm https://artifacts.electrobun.dev/hutch/install.ps1)))
+& ([scriptblock]::Create((irm https://pocketboardsh-technologies-inc.github.io/electrobun-extended/install.ps1)))
 ```
 
 Then open the template picker. Restart your terminal first if `hutch` isn't found.
@@ -60,7 +60,7 @@ npx electrobun init
 ```
 
 Choose a template, then follow the
-[Quick Start](https://docs.electrobun.dev/electrobun/guides/quick-start/#run-the-app)
+[Quick Start](https://pocketboardsh-technologies-inc.github.io/electrobun-extended/electrobun/guides/quick-start/#run-the-app)
 to run your app.
 
 ## What is Electrobun?
@@ -70,13 +70,13 @@ The [Hello Spark preview](templates/spark-hello-world) is the first starter in t
 
 Hutch is the native build and workspace CLI. Bun is Electrobun's default JavaScript runtime. Cottontail is an experimental JSC-based alternative. Electrobun's platform layer combines Zig, Objective-C, and C++.
 
-Explore [Electrobun](https://electrobun.dev/electrobun/) and read the
-[documentation](https://docs.electrobun.dev/electrobun/) for API references,
+Explore [Electrobun](https://pocketboardsh-technologies-inc.github.io/electrobun-extended/electrobun/) and read the
+[documentation](https://pocketboardsh-technologies-inc.github.io/electrobun-extended/electrobun/) for API references,
 guides, and examples.
 
 Published templates include the Electrobun version they were tested with. Hutch
 manages the SDKs and toolchains needed to build them. See the
-[Hutch guide](https://docs.electrobun.dev/electrobun/guides/hutch/) for
+[Hutch guide](https://pocketboardsh-technologies-inc.github.io/electrobun-extended/electrobun/guides/hutch/) for
 project configuration and version management.
 
 Hutch's built-in npm-compatible resolver installs JavaScript dependencies by
@@ -171,7 +171,7 @@ terminals, and coding agents from your browser. You can manage apps directly in
 ## Star History
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/blackboardsh/electrobun/main/.github/assets/star-history-v1.jpg" alt="Electrobun star history four weeks after the v1 launch">
+  <img src="https://raw.githubusercontent.com/Pocketboardsh-Technologies-inc/electrobun-extended/main/.github/assets/star-history-v1.jpg" alt="Electrobun star history four weeks after the v1 launch">
   <br>
   <em>star history 4 weeks after v1 launch</em>
 </p>
@@ -181,7 +181,7 @@ Electrobun is one piece of a vision I'm building. I'm optimizing for focus and e
 
 Ways to get involved:
 
-- Read the [Contribution guidelines](https://github.com/blackboardsh/electrobun/blob/main/CONTRIBUTING.md)
+- Read the [Contribution guidelines](https://github.com/Pocketboardsh-Technologies-inc/electrobun-extended/blob/main/CONTRIBUTING.md)
 - Follow us on X for updates <a href="https://twitter.com/GetElectrobun">@GetElectrobun</a> and <a href="https://twitter.com/YoavCodes">@YoavCodes</a> or on bluesky <a href="https://bsky.app/profile/yoav.codes">@yoav.codes</a>
 - Join the conversation on <a href="https://discord.gg/ueKE4tjaCE">Discord</a>
 - Create and participate in Github issues and discussions
@@ -197,13 +197,13 @@ Building apps with Electrobun is as easy as installing Hutch and running `hutch 
 Install Hutch globally before building Electrobun:
 
 ```bash
-curl -fsSL https://artifacts.electrobun.dev/hutch/install.sh | sh
+curl -fsSL https://pocketboardsh-technologies-inc.github.io/electrobun-extended/install.sh | sh
 ```
 
 On Windows PowerShell:
 
 ```powershell
-& ([scriptblock]::Create((irm https://artifacts.electrobun.dev/hutch/install.ps1)))
+& ([scriptblock]::Create((irm https://pocketboardsh-technologies-inc.github.io/electrobun-extended/install.ps1)))
 ```
 
 **macOS:**
@@ -223,7 +223,7 @@ On Ubuntu/Debian based distros: `sudo apt install build-essential cmake pkg-conf
 
 Linux applications also require the corresponding GTK 3, WebKitGTK 4.1,
 Ayatana AppIndicator, and librsvg runtime packages on end-user systems. See the
-[cross-platform development guide](https://docs.electrobun.dev/electrobun/guides/cross-platform-development/#linux-runtime-packages)
+[cross-platform development guide](https://pocketboardsh-technologies-inc.github.io/electrobun-extended/electrobun/guides/cross-platform-development/#linux-runtime-packages)
 for distro-specific install commands. The launcher reports the exact missing
 shared library when these dependencies are unavailable.
 Wayland screen-region capture additionally requires a working desktop portal,
@@ -233,8 +233,8 @@ PipeWire, and the `libpipewire-0.3.so.0` runtime library (provided by
 ### First-time Setup
 
 ```bash
-git clone --recurse-submodules https://github.com/blackboardsh/electrobun.git
-cd electrobun/package
+git clone --recurse-submodules https://github.com/Pocketboardsh-Technologies-inc/electrobun-extended.git
+cd electrobun-extended/package
 npm ci
 hutch dev:clean
 ```
@@ -243,7 +243,7 @@ hutch dev:clean
 
 ```bash
 # All commands are run from the /package directory
-cd electrobun/package
+cd electrobun-extended/package
 
 # After making changes to source code
 hutch dev

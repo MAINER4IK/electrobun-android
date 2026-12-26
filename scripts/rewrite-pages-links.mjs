@@ -11,7 +11,7 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const root = resolve(process.argv[2] ?? "_site");
-const base = (process.argv[3] ?? "/electrobun-android").replace(/\/+$/, "");
+const base = (process.argv[3] ?? "/electrobun-extended").replace(/\/+$/, "");
 const withoutLeadingSlash = base.replace(/^\/+/, "");
 const escaped = withoutLeadingSlash.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const pattern = new RegExp(

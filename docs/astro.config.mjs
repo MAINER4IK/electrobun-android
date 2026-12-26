@@ -9,8 +9,8 @@ const sidebar = JSON.parse(
 
 export default defineConfig({
   // Served from the fork's GitHub Pages project site.
-  site: "https://mainer4ik.github.io",
-  base: "/electrobun-android",
+  site: "https://pocketboardsh-technologies-inc.github.io",
+  base: "/electrobun-extended",
   integrations: [
     starlight({
       title: "Electrobun Docs",
@@ -20,7 +20,7 @@ export default defineConfig({
         {
           icon: "github",
           label: "GitHub",
-          href: "https://github.com/MAINER4IK/electrobun-android",
+          href: "https://github.com/Pocketboardsh-Technologies-inc/electrobun-extended",
         },
         {
           icon: "discord",

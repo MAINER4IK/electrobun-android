@@ -60,7 +60,7 @@ jobs:
           cp site/install.ps1 _site/install.ps1
           mkdir -p _site/installers
           cp site/index.html _site/installers/index.html
-          node scripts/rewrite-pages-links.mjs _site /electrobun-android
+          node scripts/rewrite-pages-links.mjs _site /electrobun-extended
 
       - uses: actions/upload-pages-artifact@v3
         with:

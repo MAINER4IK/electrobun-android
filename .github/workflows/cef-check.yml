@@ -13,7 +13,7 @@ env:
 
 jobs:
   check-and-build:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: namespace-profile-linux-x64
     steps:
       - uses: actions/checkout@v6
 

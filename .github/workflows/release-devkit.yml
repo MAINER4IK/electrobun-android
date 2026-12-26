@@ -17,9 +17,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: blacksmith-2vcpu-windows-2025, platform: win-x64, timeout: 60 }
-          - { runner: blacksmith-2vcpu-ubuntu-2404, platform: linux-x64, timeout: 45 }
-          - { runner: blacksmith-6vcpu-macos-15, platform: macos-arm64, timeout: 45 }
+          - { runner: windows-2022, platform: win-x64, timeout: 60 }
+          - { runner: ubuntu-24.04, platform: linux-x64, timeout: 45 }
+          - { runner: macos-15, platform: macos-arm64, timeout: 45 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
     steps:
@@ -132,7 +132,7 @@ jobs:
   release:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/download-artifact@v8

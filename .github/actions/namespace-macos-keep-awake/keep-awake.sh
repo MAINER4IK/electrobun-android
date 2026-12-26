@@ -2,18 +2,20 @@
 set -euo pipefail
 
 fail() {
-  echo "macOS keep-awake: $*" >&2
+  echo "Namespace macOS keep-awake: $*" >&2
   exit 1
 }
 
-# Refuse local invocation and non-ARM Macs before starting any assertion.
+# This action is only for the Namespace ARM Mac jobs in the release graph.
+# Refuse local invocation and other providers before starting any assertion.
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == macOS &&
-   "${RUNNER_ARCH:-}" == ARM64 ]] || fail "expected a macOS ARM64 GitHub Actions runner"
+   "${RUNNER_ARCH:-}" == ARM64 && "${ELECTROBUN_RUNNER_ENVIRONMENT:-}" == self-hosted &&
+   "${RUNNER_NAME:-}" == nsc-runner-* ]] || fail "expected a Namespace macOS ARM64 GitHub Actions runner"
 [[ "$(/usr/bin/uname -m)" == arm64 ]] || fail "expected native ARM64 execution"
 [[ -n "${RUNNER_TEMP:-}" && -d "$RUNNER_TEMP" ]] || fail "RUNNER_TEMP is unavailable"
 
 # A step shell exits before the remaining build/tests. Bind the assertions to
-# its actual Runner.Worker ancestor, including the .exe suffix on Windows runners.
+# its actual Runner.Worker ancestor instead, including Namespace's .exe name.
 worker_pid=
 ancestor_pid=$$
 for ((depth = 0; depth < 64; depth++)); do

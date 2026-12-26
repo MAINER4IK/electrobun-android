@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   browser:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: namespace-profile-linux-x64
     timeout-minutes: 15
     env:
       HUTCH_NO_UPDATE_CHECK: '1'

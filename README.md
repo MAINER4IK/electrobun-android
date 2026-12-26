@@ -20,8 +20,7 @@ or use [Managed Deploys](https://docs.electrobun.dev/electrobun/guides/managed-d
 [Insights](https://docs.electrobun.dev/electrobun/guides/insights/) works with either option.
 Already shipping? See the [migration guide](https://docs.electrobun.dev/electrobun/guides/migrate-to-managed-deploys/).
 
-[![CI powered by Namespace](https://namespace.so/oss/badge.svg)](https://namespace.so/github-actions/?utm_source=oss&utm_campaign=electrobun)
-[![CI powered by Blacksmith](https://img.shields.io/badge/CI%20powered%20by-Blacksmith-black)](https://www.blacksmith.sh/)
+<a href="https://www.blacksmith.sh/"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/references/badges/blacksmith-dark.svg"><img src="docs/references/badges/blacksmith-light.svg" height="28" alt="CI powered by Blacksmith" /></picture></a>
 
 ## Sponsors and backers
 

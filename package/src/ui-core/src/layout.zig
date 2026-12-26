@@ -1118,15 +1118,18 @@ pub const Layout = struct {
                 defer arena_state.deinit();
                 var b = inline_mod.Builder{ .L = L, .gpa = L.gpa, .arena = arena_state.allocator() };
                 const ns = style_mod.get(n);
+                const prefix = if (n.tag == w.textarea and !isPassword(doc, it.node) and doc.getAttribute(it.node, "data-private") == null) doc.getAttribute(it.node, "data-markdown-autolink") else null;
                 if (placeholder) |ph| {
                     const ph_style: *const Style = if (ns) |s| (s.placeholder orelse st) else st;
                     try b.addText(.{ .node = it.node, .pseudo = .marker }, ph_style, ph);
-                } else if (n.tag == w.textarea and @import("markdown.zig").enabled(doc.getAttribute(it.node, "markdown"))) {
+                } else if (n.tag == w.textarea and (@import("markdown.zig").enabled(doc.getAttribute(it.node, "markdown")) or (prefix != null and std.mem.find(u8, text, prefix.?) != null))) {
+                    b.autolink_prefix = prefix;
+                    b.raw_links = !@import("markdown.zig").enabled(doc.getAttribute(it.node, "markdown"));
                     b.markdown_source = text;
-                    b.markdown_visual = std.ascii.eqlIgnoreCase(doc.getAttribute(it.node, "markdown").?, "visual");
+                    b.markdown_visual = std.ascii.eqlIgnoreCase(doc.getAttribute(it.node, "markdown") orelse "", "visual");
                     b.image_atoms = b.markdown_visual and doc.getAttribute(it.node, "data-markdown-images") != null and
                         !isPassword(doc, it.node) and doc.getAttribute(it.node, "data-private") == null;
-                    if (n.hasAttr(w.readonly) and std.ascii.eqlIgnoreCase(doc.getAttribute(it.node, "markdown").?, "ranges")) {
+                    if (n.hasAttr(w.readonly) and std.ascii.eqlIgnoreCase(doc.getAttribute(it.node, "markdown") orelse "", "ranges")) {
                         b.markdown_runs = if (L.hooks.control_runs) |runs| runs(L.hooks.ctx, it.node) else &.{};
                     }
                 } else {
@@ -1141,7 +1144,10 @@ pub const Layout = struct {
                     try b.addText(.{ .node = it.node }, st, if (first_line) std.mem.sliceTo(text, '\n') else text);
                 }
                 const fresh = try b.finish(.{ .owner = it, .owner_style = st, .avail = if (multiline and known_content_w != null) known_content_w.? - map_width else null, .perform = in.perform, .clip_x = false });
-                if (in.perform and multiline and fresh.markdown == null and text.len > 0 and doc.getAttribute(it.node, "data-code-editor") != null) {
+                if (in.perform and multiline and text.len > 0 and !isPassword(doc, it.node) and doc.getAttribute(it.node, "data-markdown-syntax") != null) {
+                    const blocks = if (b.markdown_visual) b.blocks else try @import("markdown_blocks.zig").blocks(b.arena, text);
+                    fresh.syntax = try @import("code_syntax.zig").fenced(fresh.arena.allocator(), text, blocks, doc.getAttribute(it.node, "data-syntax-theme") orelse "");
+                } else if (in.perform and multiline and fresh.markdown == null and text.len > 0 and doc.getAttribute(it.node, "data-code-editor") != null) {
                     const syntax = @import("code_syntax.zig");
                     if (syntax.Language.parse(doc.getAttribute(it.node, "data-language") orelse "")) |lang| {
                         fresh.syntax = syntax.tokenizeTheme(fresh.arena.allocator(), text, lang, doc.getAttribute(it.node, "data-syntax-theme") orelse "") catch &.{};

@@ -2647,3 +2647,77 @@ test "compositor only moves inert leaves and opacity within existing layers" {
     try t.expect(try ui.update());
     try t.expect(!ui.composite_only);
 }
+
+test "Notes editor highlights Markdown fences in source and visual modes" {
+    const t = std.testing;
+    const syntax = @import("code_syntax.zig");
+    const ui = try testUi("<textarea id='notes' data-markdown-syntax style='width:480px;height:480px;white-space:pre-wrap'></textarea>");
+    defer ui.destroy();
+    const id = ui.doc.elementById("notes");
+    const text = "β const\r\n```ts title\r\nconst a = 12;\r\n```\r\n~~~py\ndef x(): # foo\n~~~\n```unknown\nconst b = 5\n```";
+    try ui.ix.setValue(id, text);
+    for ([_][]const u8{ "false", "visual" }) |mode| {
+        try ui.doc.setAttribute(id, "markdown", mode);
+        _ = try ui.update();
+        const il = layout.boxOfNode(ui.doc.node(id)).?.inline_layout.?;
+        try t.expectEqual(text.len, il.syntax.len);
+        for ([_][]const u8{ "const", "const a", "12", "def", "# foo", "const b" }, [_]syntax.Kind{ .plain, .keyword, .number, .keyword, .comment, .plain }) |part, kind| {
+            try t.expectEqual(kind, il.syntax[std.mem.indexOf(u8, text, part).?]);
+        }
+    }
+}
+
+test "Notes editor paints JavaScript calls and strings in compact and multiline Markdown fences" {
+    const t = std.testing;
+    const ui = try testUi("<textarea id='notes' data-markdown-syntax style='color:white;background:#111;width:380px;height:260px;white-space:pre-wrap'></textarea>");
+    defer ui.destroy();
+    const id = ui.doc.elementById("notes");
+    const text = "β\n```javascript console.log('hi') ```\n```js\nconsole.log('hi')\n```";
+    try ui.ix.setValue(id, text);
+    for ([_][]const u8{ "false", "visual" }) |mode| {
+        try ui.doc.setAttribute(id, "markdown", mode);
+        _ = try ui.update();
+        const il = layout.boxOfNode(ui.doc.node(id)).?.inline_layout.?;
+        try t.expectEqual(text.len, il.syntax.len);
+        try t.expectEqual(if (mode[0] == 'v') @as(usize, 2) else 0, il.markdown_boxes.len);
+        var calls: usize = 0;
+        var strings: usize = 0;
+        for (ui.dl.cmds.items) |cmd| {
+            if (cmd != .glyphs) continue;
+            if (cmd.glyphs.color.eql(geom.Color.hex(0xd8acff))) calls += cmd.glyphs.glyphs.len;
+            if (cmd.glyphs.color.eql(geom.Color.hex(0x99e3b4))) strings += cmd.glyphs.glyphs.len;
+        }
+        try t.expectEqual(2 * "log".len, calls);
+        try t.expectEqual(2 * "'hi'".len, strings);
+    }
+}
+
+test "native and markup keywords paint in standalone editors and both Markdown modes" {
+    const t = std.testing;
+    const ui = try testUi("<textarea id='editor' data-code-editor style='color:white;background:#111;width:380px;height:260px;white-space:pre-wrap'></textarea>");
+    defer ui.destroy();
+    const id = ui.doc.elementById("editor");
+    for ([_][]const u8{ "go", "odin", "c", "cpp", "objective-c", "objective-cpp", "html", "css" }, [_][]const u8{ "func run()", "run :: proc()", "typedef int X;", "namespace App {}", "@interface App", "@implementation App", "<main>demo</main>", "body { color: black; }" }) |label, code| {
+        try ui.doc.setAttribute(id, "data-language", label);
+        for ([_][]const u8{ "editor", "false", "visual" }) |mode| {
+            if (mode[0] == 'e') {
+                try ui.doc.removeAttribute(id, "data-markdown-syntax");
+                try ui.doc.setAttribute(id, "markdown", "false");
+                try ui.ix.setValue(id, code);
+            } else {
+                try ui.doc.setAttribute(id, "data-markdown-syntax", "");
+                try ui.doc.setAttribute(id, "markdown", mode);
+                const src = try std.mem.concat(t.allocator, u8, &.{ "\x60\x60\x60", label, "\n", code, "\n\x60\x60\x60" });
+                defer t.allocator.free(src);
+                try ui.ix.setValue(id, src);
+            }
+            _ = try ui.update();
+            var painted = false;
+            for (ui.dl.cmds.items) |cmd| {
+                if (cmd == .glyphs and cmd.glyphs.color.eql(geom.Color.hex(0xd8acff))) painted = true;
+            }
+            if (!painted) std.debug.print("No highlighted token for {s} in {s}\n", .{ label, mode });
+            try t.expect(painted);
+        }
+    }
+}
